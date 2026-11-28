@@ -57,7 +57,7 @@ def _scaled_prompt_tokens(base_tokens: int) -> int:
     return max(1, int(round(int(base_tokens) * PREMIUM_PROMPT_SCALE)))
 
 TRANSLATION_ROUTE_VERSION = "botru_embedded_language_negotiation_v3_english_working_bridge"
-PROVIDER_ROUTER_VERSION = "premium_provider_router_v13_context_room_scene_contract"
+PROVIDER_ROUTER_VERSION = "premium_provider_router_v14_embedded_scene_contract_integrity"
 
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
@@ -5964,25 +5964,236 @@ def _looks_like_serialized_graph_payload(value: Any) -> bool:
     return False
 
 
+def _decode_serialized_container(value: Any) -> Any:
+    """Decode a bounded JSON/Python-literal container emitted in a text field."""
+    if isinstance(value, (dict, list)):
+        return value
+    candidate = _text(value).strip()
+    if not candidate or len(candidate) > 160_000 or candidate[:1] not in {"{", "["}:
+        return None
+    try:
+        decoded = json.loads(candidate)
+    except Exception:
+        try:
+            decoded = ast.literal_eval(candidate)
+        except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
+            return None
+    return decoded if isinstance(decoded, (dict, list)) else None
+
+
+def _looks_like_scene_contract_payload(value: Any) -> bool:
+    if not isinstance(value, dict):
+        return False
+    if isinstance(value.get("scene_contract"), (dict, str)):
+        return True
+    block_values = value.get("render_blocks") if isinstance(value.get("render_blocks"), list) else value.get("blocks")
+    if not isinstance(block_values, list) or not block_values:
+        return False
+    return any(
+        isinstance(item, dict)
+        and _text(item.get("type") or item.get("artifact_type") or item.get("kind")).lower()
+        in {"text", "markdown", "message", "message_text", "image", "gallery", "generated_image", "diagram", "graph", "table", "video", "formula", "code", "file", "link"}
+        for item in block_values
+    )
+
+
+def _public_text_from_structure(value: Any, depth: int = 0) -> str:
+    """Extract only actual user-facing text from a structured SceneContract."""
+    if depth > 5:
+        return ""
+    if isinstance(value, str):
+        decoded = _decode_serialized_container(value)
+        return _public_text_from_structure(decoded, depth + 1) if decoded is not None else ""
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value[:40]:
+            text_value = _public_text_from_structure(item, depth + 1)
+            if text_value and text_value not in parts:
+                parts.append(text_value)
+        return "\n\n".join(parts)
+    if not isinstance(value, dict):
+        return ""
+
+    nested = value.get("scene_contract")
+    if nested is not None:
+        nested_text = _public_text_from_structure(nested, depth + 1)
+        if nested_text:
+            return nested_text
+
+    for key in ("answer", "content", "response", "explanation", "display_text", "markdown", "text"):
+        child = value.get(key)
+        if isinstance(child, str) and child.strip():
+            decoded = _decode_serialized_container(child)
+            if decoded is not None:
+                nested_text = _public_text_from_structure(decoded, depth + 1)
+                if nested_text:
+                    return nested_text
+                continue
+            return child.strip()
+
+    for key in ("render_blocks", "blocks"):
+        blocks = value.get(key)
+        if not isinstance(blocks, list):
+            continue
+        block_texts: list[str] = []
+        for block in blocks[:40]:
+            if not isinstance(block, dict):
+                continue
+            block_type = _text(block.get("type") or block.get("artifact_type") or "text").lower()
+            if block_type not in {"text", "markdown", "message", "message_text", "answer"}:
+                continue
+            for text_key in ("content", "text", "markdown"):
+                child = block.get(text_key)
+                if isinstance(child, str) and child.strip():
+                    decoded = _decode_serialized_container(child)
+                    nested_text = _public_text_from_structure(decoded, depth + 1) if decoded is not None else ""
+                    selected_text = nested_text or (child.strip() if decoded is None else "")
+                    if selected_text and selected_text not in block_texts:
+                        block_texts.append(selected_text)
+                    break
+        if block_texts:
+            return "\n\n".join(block_texts)
+    return ""
+
+
+def _expand_embedded_scene_contract(data: dict[str, Any]) -> dict[str, Any]:
+    """Merge a nested/stringified SceneContract into canonical provider fields."""
+    result = dict(data)
+    contract: dict[str, Any] | None = None
+
+    direct = _decode_serialized_container(result.get("scene_contract"))
+    if isinstance(direct, dict):
+        contract = direct
+    if contract is None:
+        for key in ("answer", "content", "response", "explanation", "display_text", "text"):
+            decoded = _decode_serialized_container(result.get(key))
+            if not isinstance(decoded, dict):
+                continue
+            candidate = decoded.get("scene_contract")
+            candidate = _decode_serialized_container(candidate) if candidate is not None else decoded
+            if isinstance(candidate, dict) and _looks_like_scene_contract_payload(candidate):
+                contract = candidate
+                break
+    if contract is None:
+        raw_blocks = result.get("render_blocks") if isinstance(result.get("render_blocks"), list) else []
+        for block in raw_blocks:
+            if not isinstance(block, dict):
+                continue
+            for key in ("content", "text", "markdown", "payload"):
+                decoded = _decode_serialized_container(block.get(key))
+                if isinstance(decoded, dict):
+                    candidate = decoded.get("scene_contract") or decoded
+                    if isinstance(candidate, dict) and _looks_like_scene_contract_payload(candidate):
+                        contract = candidate
+                        break
+            if contract is not None:
+                break
+    if not isinstance(contract, dict):
+        # Still sanitize serialized dicts in public fields; _plain_public_text
+        # will suppress them if there is no recoverable user-facing text.
+        return result
+
+    nested_blocks = contract.get("render_blocks") if isinstance(contract.get("render_blocks"), list) else contract.get("blocks")
+    nested_blocks = nested_blocks if isinstance(nested_blocks, list) else []
+    existing_blocks = result.get("render_blocks") if isinstance(result.get("render_blocks"), list) else []
+    merged_blocks: list[dict[str, Any]] = []
+    for block in existing_blocks:
+        if not isinstance(block, dict):
+            continue
+        serialized = None
+        for key in ("content", "text", "markdown", "payload"):
+            serialized = _decode_serialized_container(block.get(key))
+            if serialized is not None:
+                break
+        if isinstance(serialized, dict) and _looks_like_scene_contract_payload(serialized):
+            continue
+        if _text(block.get("type") or block.get("artifact_type")).lower() == "scene_contract":
+            continue
+        merged_blocks.append(dict(block))
+    for block in nested_blocks[:40]:
+        if isinstance(block, dict) and dict(block) not in merged_blocks:
+            merged_blocks.append(dict(block))
+    if merged_blocks:
+        result["render_blocks"] = merged_blocks
+
+    extracted_text = _public_text_from_structure(contract)
+    for key in ("answer", "content"):
+        current = _text(result.get(key)).strip()
+        decoded = _decode_serialized_container(current)
+        if decoded is not None:
+            current = _public_text_from_structure(decoded)
+        if not current and extracted_text:
+            result[key] = extracted_text
+        elif current:
+            result[key] = current
+    if not _plain_text_is_public(result.get("answer")) and extracted_text:
+        result["answer"] = extracted_text
+
+    nested_artifacts = contract.get("artifacts") if isinstance(contract.get("artifacts"), list) else []
+    current_artifacts = result.get("artifacts") if isinstance(result.get("artifacts"), list) else []
+    if nested_artifacts:
+        result["artifacts"] = current_artifacts + [
+            dict(item) for item in nested_artifacts[:20]
+            if isinstance(item, dict) and dict(item) not in current_artifacts
+        ]
+
+    image_specs = result.get("image_specs") if isinstance(result.get("image_specs"), list) else []
+    image_specs = list(image_specs)
+    direct_specs = contract.get("image_specs") if isinstance(contract.get("image_specs"), list) else []
+    if isinstance(contract.get("image_spec"), dict):
+        direct_specs = [*direct_specs, contract["image_spec"]]
+    for block in nested_blocks[:20]:
+        if not isinstance(block, dict):
+            continue
+        block_type = _text(block.get("type") or block.get("artifact_type") or block.get("kind")).lower()
+        if block_type not in {"image", "gallery", "generated_image", "screenshot", "image_gallery"}:
+            continue
+        payload = block.get("payload") if isinstance(block.get("payload"), dict) else {}
+        spec = block.get("spec") if isinstance(block.get("spec"), dict) else {}
+        candidate = dict(block)
+        candidate.update(payload)
+        candidate.update(spec)
+        if any(_text(candidate.get(key)) for key in (
+            "openai_structured_visual_plan_semantic", "visual_generation_prompt", "image_prompt", "visual_prompt", "prompt", "description"
+        )):
+            direct_specs.append(candidate)
+    for spec in direct_specs[:8]:
+        if isinstance(spec, dict) and dict(spec) not in image_specs:
+            image_specs.append(dict(spec))
+    if image_specs:
+        result["image_specs"] = image_specs[:8]
+
+    _log_json("EMBEDDED_SCENE_CONTRACT_RESTORED", {
+        "status": "merged_into_canonical_response",
+        "nested_blocks": len(nested_blocks),
+        "merged_render_blocks": len(result.get("render_blocks") or []),
+        "nested_image_specs": max(0, len(result.get("image_specs") or []) - len(data.get("image_specs") or [])),
+        "public_text_recovered": bool(extracted_text),
+        "raw_structure_exposed": False,
+    })
+    return result
+
+
+def _plain_text_is_public(value: Any) -> bool:
+    candidate = _text(value).strip()
+    if not candidate or candidate[:1] in {"{", "["}:
+        return False
+    return True
+
+
 def _plain_public_text(value: Any) -> str:
     """Accept visible text fields, but never stringify a serialized object."""
     candidate = _text(value)
     if not candidate:
         return ""
     if candidate[:1] in {"{", "["}:
-        try:
-            decoded = json.loads(candidate)
-        except Exception:
-            # Some model responses use Python single-quoted dictionaries rather
-            # than JSON. Suppress only those that are clearly graph payloads.
-            try:
-                decoded = ast.literal_eval(candidate)
-            except (ValueError, SyntaxError, TypeError, MemoryError, RecursionError):
-                return candidate
-            return "" if _looks_like_serialized_graph_payload(decoded) else candidate
-        if isinstance(decoded, (dict, list)):
-            # Preserve the existing rule for valid JSON containers.
+        decoded = _decode_serialized_container(candidate)
+        if decoded is None:
+            # A string that looks like a serialized object is never a safe public
+            # answer, even when malformed or truncated. Do not leak Python repr.
             return ""
+        extracted = _public_text_from_structure(decoded)
+        return extracted if extracted and _looks_like_scene_contract_payload(decoded) else ""
     return candidate
 
 
@@ -6007,6 +6218,7 @@ def _canonical_display_answer(
 
     raw_blocks = data.get("render_blocks")
     if isinstance(raw_blocks, list):
+        combined_block_text: list[str] = []
         for index, block in enumerate(raw_blocks):
             if not isinstance(block, dict):
                 continue
@@ -6016,6 +6228,13 @@ def _canonical_display_answer(
             value = _plain_public_text(block.get("content") or block.get("text") or block.get("markdown"))
             if value:
                 public_candidates.append((f"render_blocks[{index}]", value))
+                if value not in combined_block_text:
+                    combined_block_text.append(value)
+        if len(combined_block_text) > 1:
+            # A multi-section SceneContract may split the full answer into several
+            # ordered text blocks. Compare the joined narrative as one complete
+            # candidate so a short summary cannot replace the whole response.
+            public_candidates.append(("render_blocks[combined]", "\n\n".join(combined_block_text)))
 
     language = _text(display_language).lower().replace("_", "-")
     internal_english = _plain_public_text(data.get("internal_answer_en"))
@@ -6473,13 +6692,14 @@ def _normalize(
     data: dict[str, Any], *, display_language: str = "", current_request: str = "",
     requested_outputs: list[str] | None = None,
 ) -> dict[str, Any]:
+    data = _expand_embedded_scene_contract(data if isinstance(data, dict) else {})
     answer = _canonical_display_answer(data, display_language=display_language)
     if not answer:
         raw_blocks = data.get("render_blocks") if isinstance(data.get("render_blocks"), list) else []
         for block in raw_blocks:
             if not isinstance(block, dict):
                 continue
-            candidate = _text(block.get("content") or block.get("text") or block.get("markdown"))
+            candidate = _plain_public_text(block.get("content") or block.get("text") or block.get("markdown"))
             if candidate:
                 answer = candidate
                 break
@@ -6521,7 +6741,7 @@ def _normalize(
             "requested_output": "diagram",
             "answer_outline_fallback": False,
         })
-    content_value = _text(data.get("content") or answer)
+    content_value = _plain_public_text(data.get("content")) or answer
     if len(answer) >= 400 and len(content_value) < int(len(answer) * 0.75):
         _log_json("CONTENT_INTEGRITY", {
             "status": "repaired_from_canonical_answer",
