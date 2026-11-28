@@ -85,7 +85,7 @@ from blocks.Premium_state_manager import (
 )
 
 
-PROCESSOR_VERSION = "april_premium_executor_single_route_v22_user_facing_ui_map"
+PROCESSOR_VERSION = "april_premium_executor_single_route_v23_scene_contract_integrity"
 CANONICAL_ROUTE = "/api/v1/chat"
 
 
@@ -2752,7 +2752,9 @@ def _final_portrait_prompt(request_text: str) -> str:
     """Build a clean standalone portrait brief for an explicitly requested person image."""
     source = _text(request_text)
     low = source.lower().replace("ё", "е")
-    portrait_noun = r"(?:изображени\w*|картинк\w*|портрет\w*|фото\b|фотографи\w*|снимк\w*|image\w*|picture\w*|portrait\w*|photo\w*)"
+    # This helper is only for an actual portrait/appearance request. A generic
+    # phrase such as "покажи его картинку" must not become a human portrait.
+    portrait_noun = r"(?:портрет\w*|portrait\w*)"
     action = r"(?:покаж\w*|изобраз\w*|представ\w*|нарис\w*|созда\w*|сгенерир\w*|show|display|present|draw|create|generate)"
     direct_image = bool(
         re.search(rf"{action}\s+(?:мне\s+)?(?:его\s+|ее\s+|её\s+|их\s+)?{portrait_noun}", low, re.I)
@@ -2767,7 +2769,11 @@ def _final_portrait_prompt(request_text: str) -> str:
         return ""
 
     subject_match = re.search(
-        r"(?:про|об|о|about)\s+([A-ZА-ЯЁ][A-Za-zА-Яа-яЁё'’-]*)(?=[\s,.;:!?]|$)",
+        r"(?<![\w\u0080-\uffff])(?:про|об|о|about)(?![\w\u0080-\uffff])\s+"
+        r"([A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9'’-]*)(?=[\s,.;:!?]|$)",
+        source, re.I,
+    ) or re.search(
+        r"(?:портрет\w*|portrait)\s+(?:человека\s+)?([A-ZА-ЯЁ][A-Za-zА-Яа-яЁё'’-]*)",
         source, re.I,
     )
     subject = _text(subject_match.group(1) if subject_match else "").strip(" .,!?:;")
@@ -3593,6 +3599,90 @@ def _dialogue_based_portrait_prompt(profile: dict[str, Any]) -> str:
     )
 
 
+def _resolve_contextual_visual_subject(request_text: str, dialogue: dict[str, Any]) -> tuple[str, str]:
+    """Resolve possessive image references only from the selected dialogue branch."""
+    request = _text(request_text)
+    low = request.lower().replace("ё", "е")
+    possessive_image_reference = bool(re.search(
+        r"(?<![\w\u0080-\uffff])(?:его|ее|её|их|his|her|their)\s+"
+        r"(?:картинк\w*|изображени\w*|иллюстраци\w*|фото\w*|снимк\w*|портрет\w*|picture\w*|image\w*|illustration\w*|photo\w*|portrait\w*)",
+        low, re.I,
+    ))
+    accompanying_image_request = bool(re.search(
+        r"(?<![\w\u0080-\uffff])(?:с|со|with)\s+"
+        r"(?:(?:нескольким\w*|разным\w*|наглядн\w*|красив\w*|разнообразн\w*)\s+)?"
+        r"(?:картинк\w*|изображени\w*|иллюстраци\w*|фото\w*|images?|pictures?|illustrations?|photos?)",
+        low, re.I,
+    ))
+    if not possessive_image_reference and not accompanying_image_request:
+        return "", ""
+    if possessive_image_reference and _text(dialogue.get("relation")).upper() != "CONTINUE":
+        return "", ""
+    continuation = dialogue.get("continuation_context") if isinstance(dialogue.get("continuation_context"), dict) else {}
+    latest_anchor = (
+        continuation.get("latest_assistant_anchor")
+        if isinstance(continuation.get("latest_assistant_anchor"), dict)
+        else dialogue.get("latest_assistant_anchor")
+        if isinstance(dialogue.get("latest_assistant_anchor"), dict)
+        else {}
+    )
+    latest_answer = _text(
+        latest_anchor.get("assistant_last_message") or latest_anchor.get("assistant_message")
+        or latest_anchor.get("april")
+    )[:2400]
+    selected_pairs = continuation.get("selected_pairs") if isinstance(continuation.get("selected_pairs"), list) else []
+
+    user_sources: list[str] = [request] if accompanying_image_request and not possessive_image_reference else []
+    answer_sources: list[str] = []
+    for pair in selected_pairs[-8:]:
+        if not isinstance(pair, dict):
+            continue
+        user_value = _text(pair.get("source_user_text") or pair.get("user") or pair.get("user_request") or pair.get("user_text"))
+        answer_value = _text(pair.get("source_april_text") or pair.get("assistant_last_message") or pair.get("april") or pair.get("assistant_text"))
+        if user_value:
+            user_sources.append(user_value[:900])
+        if answer_value:
+            answer_sources.append(answer_value[:1800])
+
+    # The original user formulation is the most reliable subject anchor. Only
+    # inspect pairs already selected by State Manager; never search global history.
+    subject_pattern = re.compile(
+        r"(?<![\w\u0080-\uffff])(?:про|об|о|about)(?![\w\u0080-\uffff])\s+"
+        r"[«\"']?([A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9'’–-]*"
+        r"(?:\s+(?!(?:с|со|и|а|в|во|на|к|ко|по|для|из|от|без|это|этот|эта|эту|"
+        r"картинк\w*|изображени\w*|иллюстраци\w*|фото\w*|with|and|of|in|on|for|from|without)\b)"
+        r"[A-ZА-ЯЁ][A-Za-zА-Яа-яЁё0-9'’–-]*){0,2})",
+        re.IGNORECASE,
+    )
+    for source in reversed(user_sources):
+        match = subject_pattern.search(source)
+        if match:
+            subject = _text(match.group(1)).strip(" .,!?:;»\"'")
+            if subject:
+                subject = subject[:1].upper() + subject[1:]
+            if subject and subject.lower() not in {"картинку", "изображение", "фото", "него", "нее", "неe"}:
+                grounding = latest_answer or "\n".join(answer_sources[-2:])
+                return subject, grounding or request
+
+    # Fallback to the named heading in the latest answer, still within this branch.
+    answer_pool = "\n".join([latest_answer, *answer_sources[-3:]])
+    heading_match = re.search(
+        r"(?:что\s+такое|about|название)\s+[«\"']([^»\"']{2,90})[»\"']",
+        answer_pool, re.I,
+    )
+    if heading_match:
+        subject = _text(heading_match.group(1)).strip()
+        if subject:
+            return subject, latest_answer or answer_pool[:2400]
+    # Quoted proper names in the selected answer are a last-resort fallback.
+    quoted = re.search(r"[«\"']([A-ZА-ЯЁ][^»\"']{1,70})[»\"']", answer_pool)
+    if quoted:
+        subject = _text(quoted.group(1)).strip()
+        if subject.lower() not in {"золотая пластинка", "золотая запись"}:
+            return subject, latest_answer or answer_pool[:2400]
+    return "", latest_answer
+
+
 def _build_image_spec(
     raw: dict[str, Any],
     interpretation: dict[str, Any],
@@ -3609,6 +3699,9 @@ def _build_image_spec(
         return None
 
     request_text = _text((interpretation.get("input") or {}).get("original_request"))
+    dialogue = interpretation.get("dialogue") if isinstance(interpretation.get("dialogue"), dict) else {}
+    continuation = dialogue.get("continuation_context") if isinstance(dialogue.get("continuation_context"), dict) else {}
+    contextual_subject, contextual_subject_answer = _resolve_contextual_visual_subject(request_text, dialogue)
     # If the provider refused the exact request but supplied a clearly bounded
     # safe alternative, never feed the original hazardous request back into the
     # image prompt through request_anchor or continuation-context enrichment.
@@ -3711,6 +3804,44 @@ def _build_image_spec(
         if not semantic:
             semantic = _first_prompt(clean.get("payload")) if isinstance(clean.get("payload"), dict) else ""
         final_portrait_prompt = _final_portrait_prompt(request_text)
+        contextual_subject_prompt = ""
+        if contextual_subject and not final_portrait_prompt and not safe_alternative_after_refusal:
+            semantic_subject_key = contextual_subject.lower().replace("ё", "е")
+            semantic_low = semantic.lower().replace("ё", "е")
+            has_context_subject = semantic_subject_key in semantic_low
+            if "вояджер" in semantic_subject_key and "voyager" in semantic_low:
+                has_context_subject = True
+            non_person_subject = bool(re.search(
+                r"(?:космическ\w*\s+аппарат\w*|межпланетн\w*\s+станци\w*|"
+                r"автоматическ\w*\s+межпланетн\w*|spacecraft|space\s+probe|planetary\s+probe|"
+                r"планет\w*|спутник\w*|орбитальн\w*\s+станци\w*)",
+                contextual_subject_answer, re.I,
+            ))
+            generic_portrait_of_object = bool(
+                non_person_subject and re.search(r"(?:portrait|портрет)", semantic_low, re.I)
+            )
+            if not has_context_subject or generic_portrait_of_object or re.search(
+                r"(?:portrait\s+of\s+(?:картинк\w*|picture\w*|image\w*)|"
+                r"портрет\w*\s+(?:картинк\w*|изображени\w*))",
+                semantic_low, re.I,
+            ):
+                contextual_subject_prompt = (
+                    f"Create one accurate, recognizable illustration of {contextual_subject}. "
+                    "The subject must be the specific entity discussed in the selected previous dialogue, "
+                    "not the generic word 'picture' and not an unrelated person. "
+                    "Use the following verified explanation only as factual grounding: "
+                    + contextual_subject_answer[:1800] + " "
+                    "Keep the composition focused on the named subject, with realistic proportions, "
+                    "coherent perspective, and no invented labels or unrelated objects."
+                )
+                semantic = contextual_subject_prompt
+                clean["image_subject_only"] = True
+                clean["openai_structured_visual_plan_raw"] = {
+                    "rendering_type": "contextual_subject_illustration",
+                    "subject": contextual_subject,
+                    "source": "state_manager_selected_dialogue_branch",
+                    "exclude": ["generic picture object", "unrelated human portrait", "unrelated historical person"],
+                }
         _intent = interpretation.get("intent") if isinstance(interpretation.get("intent"), dict) else {}
         _visual_meta = interpretation.get("visual") if isinstance(interpretation.get("visual"), dict) else {}
         dialogue_profile_request = bool(_intent.get("dialogue_profile_request") or _visual_meta.get("dialogue_profile_request"))
@@ -3750,7 +3881,7 @@ def _build_image_spec(
         clean["schema"] = "april_image_spec_v1"
         clean["generator_signal"] = "C_APRIL_IMAGES_GENERATOR"
         clean["request_anchor"] = _text(clean.get("request_anchor") or request_text)
-        clean["prompt"] = dialogue_portrait_prompt or final_portrait_prompt or _text(clean.get("prompt") or semantic)
+        clean["prompt"] = dialogue_portrait_prompt or final_portrait_prompt or contextual_subject_prompt or _text(clean.get("prompt") or semantic)
         clean["openai_structured_visual_plan_semantic"] = semantic
         if (isinstance(raw_plan, dict) and not final_portrait_prompt and not dialogue_portrait_prompt
                 and not _INTERNAL_VISUAL_PROMPT_RE.search(json.dumps(raw_plan, ensure_ascii=False, default=str))):
@@ -3774,8 +3905,6 @@ def _build_image_spec(
         # never to an old ACTIVE_WORK_BRANCH.goal/topic. The branch manifest can
         # contain stale roots from older turns; OpenAI's structured visual plan and
         # the authenticated latest-answer anchor are the only valid sources here.
-        dialogue = interpretation.get("dialogue") if isinstance(interpretation.get("dialogue"), dict) else {}
-        continuation = dialogue.get("continuation_context") if isinstance(dialogue.get("continuation_context"), dict) else {}
         if _text(dialogue.get("relation")).upper() == "CONTINUE" and not safe_alternative_after_refusal and not dialogue_portrait_prompt:
             latest_anchor = (
                 continuation.get("latest_assistant_anchor")
@@ -9720,6 +9849,7 @@ async def execute(
     ]
     video_asset_ref: dict[str, Any] | None = None
     video_asset_persist_failed = False
+    seen_source_hashes: set[str] = set()
     if isinstance(video_result, dict):
         generated_video_bytes = video_result.get("video_bytes")
         generated_video_bytes = bytes(generated_video_bytes) if isinstance(generated_video_bytes, (bytes, bytearray)) else b""
@@ -9784,12 +9914,112 @@ async def execute(
                 video_asset_persist_failed = True
                 video_generation_error = "Premium video asset store could not persist a verified owner-bound MP4 reference."
 
+    # Persist generated/edited images as Premium message-bound assets. The inline
+    # GalleryBlock remains unchanged for the current response; these sidecars keep
+    # the exact raster available to subsequent turns. Verified static-map rasters
+    # are intentionally excluded because they are provider-owned route imagery.
+    image_asset_refs: list[dict[str, Any]] = []
+    image_asset_persist_failures = 0
+    for image_index, image_item in enumerate(image_results[:8], 1):
+        if not isinstance(image_item, dict):
+            continue
+        if world_map_image_result and image_item is world_map_image_result:
+            continue
+        if _text(image_item.get("provider")).lower() in {"google_static_maps", "google_maps_static"} or image_item.get("world_map_passthrough"):
+            continue
+        image_bytes = image_item.get("image_bytes")
+        image_bytes = bytes(image_bytes) if isinstance(image_bytes, (bytes, bytearray)) else b""
+        if not image_bytes or len(image_bytes) > 25 * 1024 * 1024:
+            image_asset_persist_failures += 1
+            continue
+        image_mime = _text(image_item.get("mime_type") or "image/png").split(";", 1)[0].lower()
+        if image_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+            image_mime = "image/png"
+            image_ext = "png"
+        elif image_bytes.startswith(b"\xff\xd8\xff"):
+            image_mime = "image/jpeg"
+            image_ext = "jpg"
+        elif image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP":
+            image_mime = "image/webp"
+            image_ext = "webp"
+        elif image_mime == "image/gif" and image_bytes.startswith((b"GIF87a", b"GIF89a")):
+            image_ext = "gif"
+        else:
+            image_asset_persist_failures += 1
+            continue
+        image_hash = hashlib.sha256(image_bytes).hexdigest()
+        if image_hash in seen_source_hashes:
+            continue
+        try:
+            image_width = max(0, int(image_item.get("width") or 0))
+        except (TypeError, ValueError, OverflowError):
+            image_width = 0
+        try:
+            image_height = max(0, int(image_item.get("height") or 0))
+        except (TypeError, ValueError, OverflowError):
+            image_height = 0
+        try:
+            image_variant_index = max(1, int(image_item.get("variant_index") or image_index))
+        except (TypeError, ValueError, OverflowError):
+            image_variant_index = image_index
+        image_name = _text(image_item.get("filename") or f"april-image-{identity['message_id'][-10:]}-{image_index}.{image_ext}")
+        image_prompt = _text(image_item.get("prompt") or image_item.get("caption") or image_item.get("alt"))[:1600]
+        try:
+            saved_image_ref = _save_premium_asset(
+                uid, identity["message_id"], filename=image_name, content=image_bytes,
+                mime_type=image_mime, kind="image", asset_role="april_output", output_type="image",
+                metadata={
+                    "source_type": "premium_image_reuse" if image_item.get("reused") else "premium_image_generation",
+                    "operation": _text(image_item.get("operation") or image_intent.get("image_operation") or "generate"),
+                    "provider": _text(image_item.get("provider")),
+                    "model": _text(image_item.get("model")),
+                    "prompt": image_prompt,
+                    "width": image_width, "height": image_height,
+                    "variant_index": image_variant_index,
+                    "reused": bool(image_item.get("reused")),
+                    "source_message_id": _text(image_item.get("source_message_id"))[:120],
+                },
+            )
+        except Exception as _image_asset_error:
+            saved_image_ref = None
+            _apr_timing_log("premium_image_asset_persist_error", None, error=type(_image_asset_error).__name__)
+        valid_image_ref = bool(
+            isinstance(saved_image_ref, dict)
+            and _text(saved_image_ref.get("message_id")) == _text(identity.get("message_id"))
+            and re.fullmatch(r"[a-f0-9]{64}", _text(saved_image_ref.get("sha256")), re.I)
+            and int(saved_image_ref.get("size_bytes") or 0) == len(image_bytes)
+            and _text(saved_image_ref.get("kind")).lower() == "image"
+        )
+        if not valid_image_ref:
+            image_asset_persist_failures += 1
+            continue
+        seen_source_hashes.add(image_hash)
+        image_asset_refs.append(saved_image_ref)
+        output_asset_refs.append(saved_image_ref)
+        generated_asset_saved = True
+        durable_asset_payloads.append({
+            "kind": "image", "mime_type": image_mime, "asset_role": "april_output",
+            "output_type": "image", "filename": image_name,
+            "message_id": identity["message_id"], "size_bytes": len(image_bytes),
+            "sha256": image_hash, "content_base64": base64.b64encode(image_bytes).decode("ascii"),
+            "source_type": "premium_image_reuse" if image_item.get("reused") else "premium_image_generation",
+            "prompt": image_prompt, "width": image_width, "height": image_height,
+            "variant_index": image_variant_index,
+            "reused": bool(image_item.get("reused")),
+        })
+    if image_results:
+        _apr_timing_log(
+            "premium_image_asset_persist", None,
+            image_count=len(image_results), saved_count=len(image_asset_refs),
+            failed_count=image_asset_persist_failures,
+            durable_payloads=sum(1 for item in durable_asset_payloads if item.get("kind") == "image"),
+        )
+
     should_persist_code = bool(
         (interpretation.get("intent") or {}).get("wants_code")
         or (interpretation.get("intent") or {}).get("wants_file")
         or code_blocks or render_file_blocks
     )
-    seen_source_hashes: set[str] = set()
     if should_persist_code:
         for block_index, block in enumerate(code_blocks[:4], 1):
             extracted = _source_code_from_block(block)
