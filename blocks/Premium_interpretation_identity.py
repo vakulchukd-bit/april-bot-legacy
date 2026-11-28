@@ -1868,6 +1868,23 @@ def _detect_requested_outputs(text: str) -> list[str]:
         and not _is_self_portrait_generation_request(low)
     )
     explicit_image_request = False if (ui_instruction_request or incidental_nonvisual_followup) else _detect_image_generation_request(low)
+    # An image can be requested as an accompanying medium rather than by an
+    # imperative: "расскажи про X с картинками" / "explain X with illustrations".
+    # Keep this additive and narrow; a UI-navigation request or a negative
+    # instruction must never become a generated-image task.
+    image_accompaniment_request = bool(
+        not ui_instruction_request
+        and not incidental_nonvisual_followup
+        and re.search(
+            r"(?<![\w\u0080-\uffff])(?:с|со|with)\s+"
+            r"(?:(?:нескольким\w*|разным\w*|наглядн\w*|красив\w*|разнообразн\w*)\s+)?"
+            r"(?:картинк\w*|изображени\w*|иллюстраци\w*|фото\w*|images?|pictures?|illustrations?|photos?)"
+            r"(?![\w\u0080-\uffff])",
+            low, re.IGNORECASE,
+        )
+    )
+    if image_accompaniment_request:
+        explicit_image_request = True
     # Portrait is an independent requested visual deliverable; keep it when a
     # table, graph, or diagram is requested in the same turn. The portrait helper
     # already rejects image discussion/corrections without a new visual action.
