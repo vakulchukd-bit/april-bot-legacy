@@ -57,7 +57,7 @@ def _scaled_prompt_tokens(base_tokens: int) -> int:
     return max(1, int(round(int(base_tokens) * PREMIUM_PROMPT_SCALE)))
 
 TRANSLATION_ROUTE_VERSION = "botru_embedded_language_negotiation_v3_english_working_bridge"
-PROVIDER_ROUTER_VERSION = "premium_provider_router_v14_embedded_scene_contract_integrity"
+PROVIDER_ROUTER_VERSION = "premium_provider_router_v15_complete_answer_scene_integrity"
 
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
@@ -103,13 +103,23 @@ The text answer is still the main answer. When image generation is explicitly re
 # Reserve the same bounded recovery instruction before fitting the first request, so
 # a malformed/empty first result cannot make the retry exceed the input text budget.
 PREMIUM_RECOVERY_RULE = (
-    "RECOVERY PASS after an empty, incomplete, malformed, or non-public output: generate a NEW complete JSON object from the original request. "
-    "Do not continue or quote cut-off JSON. Preserve every requested topic and every explicitly requested renderer. "
-    "The text answer must remain complete and self-contained. Add a renderer only when requested or when it contributes concrete information "
-    "that is materially easier to understand visually; there is no prose/render ratio or renderer quota. Never repeat answer paragraphs or headings "
-    "inside diagrams. Keep the completed output under 12000 tokens, set content to an empty string when answer is complete, "
-    "keep internal_answer_en and summary short, interleave useful blocks by step_index, and close valid JSON."
+    "RECOVERY PASS after an empty, incomplete, malformed, non-public, or scope-incomplete output: generate a NEW complete JSON object from the original request. "
+    "Do not continue or quote cut-off JSON. Preserve every requested topic, sub-question, constraint and explicitly requested renderer. "
+    "The answer must contain the actual explanation and conclusions, not merely an introduction, promise, title, synopsis or list of future sections. "
+    "When the request asks for a full, detailed or comprehensive answer, provide a substantive multi-section response and cover every requested facet. "
+    "The entire public narrative belongs in answer and its canonical text render block; content may be empty. "
+    "Add a renderer only when requested or when it contributes concrete information that is materially easier to understand visually; there is no prose/render ratio or renderer quota. "
+    "Use only supplied or verified sources and URLs; never invent citations, links, dates, measurements or facts. Every non-text block needs a useful explanation and a concrete payload. "
+    "Never repeat answer paragraphs or headings inside diagrams. Keep the completed output under 12000 tokens, keep internal_answer_en and summary short, "
+    "interleave useful blocks by step_index, and close valid JSON."
 )
+
+# Kept deliberately short because this is appended only at the final emergency-compaction floor.
+# It preserves the Premium response/SceneContract invariants that must never be removed by token fitting.
+PREMIUM_EMERGENCY_RESPONSE_CONTRACT = r"""
+PREMIUM COMPLETENESS AND SCENE FLOOR:
+Read CURRENT_REQUEST, REQUEST_SEQUENCE, INTERPRETATION and supplied room/source evidence before drafting. A matched historical topic may be used as evidence even when DIALOGUE_RELATION is NEW; it must not replace the current task. Answer every requested facet in order. For explicit full/detailed/comprehensive requests, write the substantive answer itself in multiple meaningful Markdown sections; never return only an opening such as “below is the overview”. `answer` and the canonical text block contain the complete user-facing explanation; `summary` is metadata only. Keep factual claims calibrated to evidence, distinguish fact from estimate/inference, and use only real source URLs already supplied or verified by a room. Never invent citations, links, dates, locations, discoveries or numbers. Add a link block only for a real URL with a clear purpose. Preserve the adaptive visual policy even at this compaction floor: after drafting the complete explanation, use semantic judgment to decide whether a concrete spatial, scientific, relational, process or technical structure is materially clearer with a compact object-based visual. If so, add a concrete typed diagram/graph block to the same SceneContract, with drawable payload, a concise distinct explanation and an exact unique anchor copied from the answer. This is not keyword/domain matching: a topic name alone is never enough; do not turn prose headings into a diagram or invent measurements, objects or relationships. Keep image generation gated by INTERPRETATION.wants_image and its approved generator path; never substitute a generated image for a diagram. Every non-text block needs its own concise explanation. Put all text and typed renderers into the same SceneContract in logical order. Do not emit empty shells or claim an artifact exists without its payload. Record ordered section headings with brief meanings in dialogue_memory_record.sections.
+""".strip()
 
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _inflight: set[str] = set()
@@ -2449,10 +2459,19 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
                     },
                 }
                 continue
-            if not room_value.get("site_help_requested"):
+            if room_value.get("site_help_requested"):
+                compact_site_room = _compact_site_navigation_room(str(room_key), room_value)
+                room_context_min[str(room_key)[:60]] = compact_site_room
                 continue
-            compact_site_room = _compact_site_navigation_room(str(room_key), room_value)
-            room_context_min[str(room_key)[:60]] = compact_site_room
+            room_name = str(room_key).strip().upper()
+            factual_room_names = {
+                "WEB", "WEB_ROOM", "C_WEB_ROOM", "LINK", "LINK_ROOM", "C_LINK_ROOM",
+                "NEWS", "NEWS_ROOM", "C_NEWS_ROOM", "WORLD", "C_WORLD_ROOM",
+            }
+            if room_name in factual_room_names and _room_has_grounded_evidence(room_value):
+                compact_source_room = _compact_factual_room_context(room_value)
+                if compact_source_room:
+                    room_context_min[str(room_key)[:60]] = compact_source_room
         raw_renderer_policy = data.get("SCENE_COMPLEMENTARITY_POLICY") if isinstance(data.get("SCENE_COMPLEMENTARITY_POLICY"), dict) else {}
         renderer_policy_min = {
             "enabled": bool(raw_renderer_policy.get("enabled", True)),
@@ -3401,6 +3420,18 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             )
         else:
             emergency_task_guidance = "Treat CURRENT_REQUEST as a new topic and do not import unrelated earlier dialogue."
+        emergency_room_guidance = ""
+        emergency_rooms = emergency.get("ROOM_KNOWLEDGE_CONTEXT") if isinstance(emergency.get("ROOM_KNOWLEDGE_CONTEXT"), dict) else {}
+        factual_room_aliases = {
+            "WEB", "WEB_ROOM", "C_WEB_ROOM", "LINK", "LINK_ROOM", "C_LINK_ROOM",
+            "NEWS", "NEWS_ROOM", "C_NEWS_ROOM", "WORLD", "C_WORLD_ROOM",
+        }
+        if any(str(room_key).strip().upper() in factual_room_aliases for room_key in emergency_rooms):
+            emergency_room_guidance = (
+                " Use WEB/NEWS/LINK/WORLD room records as factual source evidence. When a source has a real URL, "
+                "cite it beside the supported claim and include a useful link in the same SceneContract. "
+                "Do not invent sources, URLs, publication dates or verification that the room does not supply. "
+            )
         emergency_system = (
             "April: answer CURRENT_REQUEST in RETURN_LANGUAGE. APRIL_PROJECT_IDENTITY.creator_name is the creator of the April product; "
             "APRIL_PROJECT_IDENTITY.model_provider is only the underlying AI provider. For the signed-in user's name use "
@@ -3420,6 +3451,9 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             + "SITE NAVIGATION EXECUTION: when ROOM_KNOWLEDGE_CONTEXT.it.site_help_requested=true, use its site_navigation_map, response_guidance and site_ui_* evidence as the authoritative interface manual. Give the exact verified page/relative route, visible card or button label, and ordered tap sequence. Do not say you cannot access or see the interface when this verified map is supplied. Do not guess generic buttons, menu names, wallet locations, URLs or anchors; if the map does not identify the requested control, state that the exact control is not documented and ask one narrowly targeted question. Treat short followups such as “где подключить”, “на какой странице”, “куда пройти” and “ищи по своему интерфейсу” as the same active navigation task when recent selected dialogue concerns that site feature; keep the original target and do not request an external service name when the user points to April’s own interface. If no verified map is supplied, state that its evidence is missing and never guess. A request to show where to click means explain the actual UI; do not create a decorative image or diagram unless it adds navigation structure or was explicitly requested. "
             + "Return valid JSON with answer, content, render_blocks, artifacts and "
             + "dialogue_memory_record. Never invent routes, history, values or render payloads."
+            + emergency_room_guidance
+            + "\n\n"
+            + PREMIUM_EMERGENCY_RESPONSE_CONTRACT
         )
         system = emergency_system
         minimal = emergency
@@ -3658,6 +3692,16 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
                 compact_it = _compact_site_navigation_room(room_name, room_value)
                 if compact_it:
                     ultra_rooms["it"] = compact_it
+            elif room_name.upper() in {
+                "WEB", "WEB_ROOM", "C_WEB_ROOM", "LINK", "LINK_ROOM", "C_LINK_ROOM",
+                "NEWS", "NEWS_ROOM", "C_NEWS_ROOM", "WORLD", "C_WORLD_ROOM",
+            }:
+                # Keep verified URLs and request-specific evidence from the selected
+                # factual/link rooms; otherwise the hard-budget path silently removes
+                # the very sources needed for a cited Premium answer.
+                compact_room = _compact_room_prompt_value(room_value)
+                if compact_room:
+                    ultra_rooms[room_name] = compact_room
         if ultra_rooms:
             ultra["ROOM_KNOWLEDGE_CONTEXT"] = ultra_rooms
 
@@ -3699,6 +3743,13 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             room_system_guidance += (
                 " C_VIDEO owns actual video analysis/generation/editing when the current interpreted task requests it; preserve its SceneContract and do not fabricate completion. "
             )
+        if any(key.upper() in {
+            "WEB", "WEB_ROOM", "C_WEB_ROOM", "LINK", "LINK_ROOM", "C_LINK_ROOM",
+            "NEWS", "NEWS_ROOM", "C_NEWS_ROOM", "WORLD", "C_WORLD_ROOM",
+        } for key in ultra_rooms):
+            room_system_guidance += (
+                " Use retained WEB/LINK/WORLD room records as the source evidence for factual claims and URLs; do not invent a source when none is present. "
+            )
         if room_system_guidance:
             room_system_guidance += (
                 " Treat room evidence as factual context, not an output trigger. Keep all requested text and renderer blocks together in one SceneContract; preserve every explicitly requested output and do not add unrequested visuals."
@@ -3708,6 +3759,8 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             + history_guidance
             + room_system_guidance
             + " Use authenticated identity only when natural. Return valid JSON with answer, content, render_blocks, artifacts and dialogue_memory_record."
+            + "\n\n"
+            + PREMIUM_EMERGENCY_RESPONSE_CONTRACT
         )
         minimal = ultra
         card = _json_card(minimal)
@@ -4022,6 +4075,76 @@ def _safe_prompt_manifest(items: Any, limit: int = 12) -> list[dict[str, Any]]:
     return result
 
 
+
+
+def _room_has_grounded_evidence(value: Any, *, depth: int = 0) -> bool:
+    """Return true only when a factual room contains actual evidence, not a capability label."""
+    if depth > 4:
+        return False
+    evidence_keys = {
+        "url", "href", "uri", "source_url", "canonical_url", "links", "sources",
+        "citations", "references", "search_results", "results", "articles", "facts",
+        "claims", "evidence", "source", "source_record", "source_records", "verified_facts", "findings", "places", "route",
+        "routes", "coordinates", "map_url", "static_map_url", "directions",
+    }
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if str(key).strip().lower() in evidence_keys and child not in (None, "", [], {}):
+                return True
+            if isinstance(child, (dict, list)) and _room_has_grounded_evidence(child, depth=depth + 1):
+                return True
+    elif isinstance(value, list):
+        return any(_room_has_grounded_evidence(item, depth=depth + 1) for item in value[:12])
+    return False
+
+
+def _compact_factual_room_context(value: Any, *, depth: int = 0, field_name: str = "") -> Any:
+    """Compact factual room data while prioritizing exact source URLs and source labels."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    key = str(field_name or "").strip().lower()
+    url_fields = {"url", "href", "uri", "source_url", "canonical_url", "map_url", "static_map_url"}
+    if isinstance(value, str):
+        text_value = value.strip()
+        if key in url_fields or key.endswith("_url"):
+            # A truncated URL is usually unusable; omit overlong values instead.
+            return text_value if len(text_value) <= 2048 else None
+        return text_value[:520] or None
+    if depth >= 4:
+        return None
+    if isinstance(value, dict):
+        priority = (
+            "url", "href", "uri", "source_url", "canonical_url", "links", "sources",
+            "citations", "references", "source", "source_record", "source_records", "title", "name", "label", "publisher", "domain",
+            "published_at", "date", "retrieved_at", "verified", "verification", "query",
+            "snippet", "description", "summary", "abstract", "claim", "claims", "fact",
+            "facts", "findings", "evidence", "search_results", "results", "articles",
+            "items", "places", "route", "routes", "origin", "destination", "distance",
+            "duration", "coordinates", "map_url", "static_map_url", "directions", "data",
+        )
+        ordered_keys = [item for item in priority if item in value]
+        ordered_keys.extend(item for item in value if item not in ordered_keys)
+        compact: dict[str, Any] = {}
+        for child_key in ordered_keys[:12]:
+            child = value.get(child_key)
+            if child in (None, "", [], {}):
+                continue
+            compact_value = _compact_factual_room_context(
+                child, depth=depth + 1, field_name=str(child_key)
+            )
+            if compact_value not in (None, "", [], {}):
+                compact[str(child_key)[:72]] = compact_value
+        return compact or None
+    if isinstance(value, (list, tuple)):
+        compact_rows = []
+        for child in list(value)[:4]:
+            compact_value = _compact_factual_room_context(
+                child, depth=depth + 1, field_name=field_name
+            )
+            if compact_value not in (None, "", [], {}):
+                compact_rows.append(compact_value)
+        return compact_rows or None
+    return _text(value)[:180] or None
 
 
 def _compact_room_prompt_value(value: Any, *, depth: int = 0) -> Any:
@@ -6279,6 +6402,127 @@ def _canonical_display_answer(
     return first_value
 
 
+def _provider_current_request(request: Any) -> str:
+    """Read the exact current user request for the Premium output-integrity guard."""
+    if isinstance(request, dict):
+        conversation = request.get("conversation") if isinstance(request.get("conversation"), dict) else {}
+        intent = request.get("intent") if isinstance(request.get("intent"), dict) else {}
+        goal = request.get("goal", "")
+    else:
+        conversation = getattr(request, "conversation", {})
+        if not isinstance(conversation, dict):
+            conversation = {}
+        intent = getattr(request, "intent", {})
+        if not isinstance(intent, dict):
+            intent = {}
+        goal = getattr(request, "goal", "")
+    interpretation = intent.get("interpretation") if isinstance(intent.get("interpretation"), dict) else intent
+    input_data = interpretation.get("input") if isinstance(interpretation, dict) and isinstance(interpretation.get("input"), dict) else {}
+    for value in (
+        conversation.get("current_request"),
+        conversation.get("current_text"),
+        conversation.get("resolved_request"),
+        input_data.get("original_request"),
+        input_data.get("normalized_request"),
+        goal,
+    ):
+        candidate = _text(value)
+        if candidate:
+            return candidate[:4000]
+    return ""
+
+
+def _request_requires_comprehensive_answer(current_request: str, request: Any = None) -> bool:
+    """Detect requested answer depth, not the subject matter or a renderer trigger."""
+    source = _text(current_request).lower().replace("ё", "е")
+    if not source:
+        return False
+    brevity_override = bool(re.search(
+        r"\b(?:кратко|коротко|в\s+двух\s+словах|одним\s+предложением|briefly|in\s+one\s+sentence|short\s+answer)\b",
+        source, re.IGNORECASE,
+    ))
+    if brevity_override:
+        return False
+    explicit_depth = bool(re.search(
+        r"(?:\bполны\w*\s+(?:ответ|обзор|разбор|анализ|описани\w*|рассказ)|"
+        r"\bподробн\w*\b|\bдетальн\w*\b|\bразвернут\w*\b|"
+        r"\bвсеобъемлющ\w*\b|\bобстоятельн\w*\b|"
+        r"\bcomplete\s+(?:answer|overview|review|analysis|explanation)|"
+        r"\bcomprehensive\b|\bdetailed\b|\bin[- ]depth\b|\bthorough\b|"
+        r"\bfull\s+(?:answer|overview|explanation)|\bcomplete\s+account\b|"
+        r"\bcomplet(?:e|e)\s+(?:reponse|aperçu|analyse)|\bdetaill\w*\b)",
+        source, re.IGNORECASE,
+    ))
+    if explicit_depth:
+        return True
+
+    # Multiple decomposed tasks are also a completeness requirement even without
+    # a literal “full/detailed” marker.
+    try:
+        intent = (
+            request.get("intent") if isinstance(request, dict) and isinstance(request.get("intent"), dict)
+            else getattr(request, "intent", {})
+        )
+        if isinstance(intent, dict):
+            interpretation = intent.get("interpretation") if isinstance(intent.get("interpretation"), dict) else intent
+            structure = interpretation.get("request_structure") if isinstance(interpretation, dict) and isinstance(interpretation.get("request_structure"), dict) else {}
+            sequence = structure.get("question_sequence") if isinstance(structure.get("question_sequence"), list) else []
+            if len(sequence) > 1:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _apply_premium_site_navigation_enrichment(decoded: dict[str, Any], request: Any) -> dict[str, Any]:
+    """Apply the IT route adapter only to real site-navigation map requests.
+
+    C_IT_ROOM.ensure_site_navigation_response owns verified April UI routes, but
+    its non-navigation path also removes diagram/SVG blocks. Calling it for every
+    knowledge answer silently deletes legitimate scientific/technical visuals
+    before SceneContract normalization. Keep this adapter scoped to its domain.
+    """
+    if not isinstance(decoded, dict):
+        return decoded
+    try:
+        from blocks.C_IT_ROOM import (
+            _site_navigation_map_requested as _is_site_navigation_map_request,
+            ensure_site_navigation_response as _ensure_site_navigation_response,
+        )
+        if not _is_site_navigation_map_request(request):
+            return decoded
+        result = _ensure_site_navigation_response(decoded, request)
+        return result if isinstance(result, dict) else decoded
+    except Exception as exc:
+        _apr_timing_log(
+            "site_navigation_render_recovery_unavailable",
+            None,
+            error=type(exc).__name__,
+        )
+        return decoded
+
+
+def _is_incomplete_comprehensive_answer(answer: str) -> bool:
+    """Reject an introduction/summary that is not the requested substantive answer."""
+    value = _text(answer)
+    if not value:
+        return True
+    if len(value) < 680:
+        return True
+    headings = len(re.findall(r"(?m)^\s{0,3}#{1,3}\s+\S", value))
+    paragraphs = [part for part in re.split(r"\n\s*\n", value) if part.strip()]
+    intro_only = bool(re.search(
+        r"(?is)^\s*(?:(?:конечно|разумеется|да|вот|ниже|далее)|(?:of course|certainly|below|here is|here's)|(?:bien sûr|voici))"
+        r".{0,380}\b(?:ниже|далее|обзор|рассмотрим|расскажу|покажу|overview|below|cover|explain|présente|aperçu)\b",
+        value,
+    ))
+    if intro_only and headings < 2 and len(paragraphs) < 3:
+        return True
+    if headings < 2 and len(paragraphs) < 3:
+        return True
+    return False
+
+
 def _artifact_render_block(artifact: dict[str, Any]) -> dict[str, Any] | None:
     """Adapt a valid artifact into the one canonical SceneContract block shape."""
     source_type = _text(artifact.get("type") or artifact.get("artifact_type")).lower()
@@ -7561,6 +7805,22 @@ async def generate_text(
                         first_recovery_reason = ""
                     elif not _canonical_display_answer(first_decoded, display_language=recovery_language):
                         first_recovery_reason = "missing_public_answer"
+                    else:
+                        current_for_depth_guard = _provider_current_request(request)
+                        first_public_answer = _canonical_display_answer(
+                            first_decoded, display_language=recovery_language
+                        )
+                        if (
+                            _request_requires_comprehensive_answer(current_for_depth_guard, request)
+                            and _is_incomplete_comprehensive_answer(first_public_answer)
+                        ):
+                            first_recovery_reason = "incomplete_comprehensive_answer"
+                            _log_json("ANSWER_COMPLETENESS_GUARD", {
+                                "status": "recovery_required",
+                                "reason": first_recovery_reason,
+                                "answer_chars": len(first_public_answer),
+                                "explicit_depth_requested": True,
+                            })
                 except Exception:
                     if not _looks_like_provider_refusal(first_raw_output):
                         first_recovery_reason = "invalid_json_or_contract"
@@ -7687,13 +7947,10 @@ async def generate_text(
             else:
                 try:
                     decoded = _json_load(raw)
-                    # C_IT_ROOM is the single owner of verified site-navigation enrichment.
-                    # Apply its route/control evidence before canonical normalization and SceneContract.
-                    try:
-                        from blocks.C_IT_ROOM import ensure_site_navigation_response as _ensure_site_navigation_response
-                        decoded = _ensure_site_navigation_response(decoded, request)
-                    except Exception as _site_render_error:
-                        _apr_timing_log("site_navigation_render_recovery_unavailable", None, error=type(_site_render_error).__name__)
+                    # C_IT_ROOM owns verified April site routes only. Its non-UI
+                    # cleanup path also removes diagram/SVG blocks, so do not run it
+                    # for ordinary knowledge answers or semantic/adaptive visuals.
+                    decoded = _apply_premium_site_navigation_enrichment(decoded, request)
                     display_language = _text(
                         (request.constraints or {}).get("display_language")
                         or (request.constraints or {}).get("provider_output_language")
@@ -7718,6 +7975,21 @@ async def generate_text(
                     machine = contract.get("machine_response") if isinstance(contract, dict) else {}
                     machine = machine if isinstance(machine, dict) else {}
                     out_blocks = machine.get("render_blocks") if isinstance(machine.get("render_blocks"), list) else []
+                    depth_guard_request = _provider_current_request(request)
+                    depth_guard_answer = _text(machine.get("answer") or _canonical_display_answer(
+                        decoded, display_language=display_language
+                    ))
+                    if (
+                        _request_requires_comprehensive_answer(depth_guard_request, request)
+                        and _is_incomplete_comprehensive_answer(depth_guard_answer)
+                    ):
+                        _log_json("ANSWER_COMPLETENESS_GUARD", {
+                            "status": "rejected_incomplete_after_recovery",
+                            "answer_chars": len(depth_guard_answer),
+                            "provider_retries": provider_retries,
+                            "explicit_depth_requested": True,
+                        })
+                        raise RuntimeError("PROVIDER_INCOMPLETE_COMPREHENSIVE_ANSWER")
                     diagram_requested = any(_text(item).lower() == "diagram" for item in normalized_requested_outputs)
                     diagram_exists = any(
                         isinstance(item, dict)
