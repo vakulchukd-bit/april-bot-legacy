@@ -288,6 +288,12 @@ def _attach_premium_private_ui_reference_images(
     if not isinstance(screen_rows, list) or not isinstance(visual_context, list):
         return 0
     try:
+        image_limit = max(0, min(int(max_images or 0), 2))
+    except (TypeError, ValueError):
+        image_limit = 0
+    if image_limit <= 0:
+        return 0
+    try:
         from blocks.C_IT_ROOM import resolve_april_ui_screenshot
     except Exception:
         return 0
@@ -308,7 +314,7 @@ def _attach_premium_private_ui_reference_images(
     added = 0
     seen_ids: set[str] = set()
     for row in screen_rows:
-        if added >= max(1, min(int(max_images or 1), 2)):
+        if added >= image_limit:
             break
         if not isinstance(row, dict):
             continue
@@ -378,64 +384,22 @@ def _attach_premium_private_ui_reference_images(
 
 
 def _premium_active_branch_has_ui_screenshot_context(dialogue_context: Any) -> bool:
-    """Return True only when the State Manager selected an active April-UI branch.
-
-    This is intentionally Premium-local. A short screenshot follow-up such as
-    “А на скриншоте покажи” has no noun to classify by itself; its referent must
-    come from the authenticated, same-dialog selected branch, not a global scan
-    or a keyword guess.
-    """
+    """True only for the exact currently linked April UI exchange."""
     if not isinstance(dialogue_context, dict):
         return False
-    relation = _text(dialogue_context.get("relation")).upper()
-    latest_answer_relation = dialogue_context.get("latest_answer_relation") if isinstance(dialogue_context.get("latest_answer_relation"), dict) else {}
-    latest_exchange_analysis = dialogue_context.get("latest_exchange_analysis") if isinstance(dialogue_context.get("latest_exchange_analysis"), dict) else {}
-    recent_branch_anchor = dialogue_context.get("recent_branch_anchor") if isinstance(dialogue_context.get("recent_branch_anchor"), dict) else {}
-    # Prefer the explicit route, but accept an equivalent authoritative link when
-    # a legacy State Manager build leaves the outer relation as NEW while still
-    # returning the matched same-dialog answer/branch. A selected UI pair is still
-    # required below, so this cannot turn a coincidental word match into a route.
-    confirmed_branch_link = bool(
-        relation in {"CONTINUE", "FOLLOWUP", "CONTINUATION"}
-        or latest_answer_relation.get("matched")
-        or latest_exchange_analysis.get("linked")
-        or dialogue_context.get("previous_answer_reference")
-        or dialogue_context.get("hot_work_followup")
-        or dialogue_context.get("implicit_latest_branch_resume")
-        or (recent_branch_anchor.get("message_id") and recent_branch_anchor.get("same_dialog", True)
-            and dialogue_context.get("previous_answer_reference"))
-    )
-    if not confirmed_branch_link:
+    if (
+        dialogue_context.get("explicit_topic_switch")
+        or dialogue_context.get("explicit_topic_introduction")
+        or dialogue_context.get("semantic_subject_switch")
+        or dialogue_context.get("unrelated_active_work_topic")
+        or dialogue_context.get("new_work_root_request")
+    ):
         return False
-    if dialogue_context.get("explicit_topic_switch") or dialogue_context.get("explicit_topic_introduction"):
-        return False
-    selected = dialogue_context.get("selected_pairs")
-    if not isinstance(selected, list):
-        selected = []
-    candidates = [row for row in selected[:6] if isinstance(row, dict)]
-    if not candidates:
-        for key in ("recent_branch_anchor", "latest_assistant_anchor", "anchor"):
-            row = dialogue_context.get(key)
-            if isinstance(row, dict):
-                candidates.append(row)
     try:
-        from blocks.C_IT_ROOM import is_site_help_query as _is_site_help_query
-        from blocks.C_IT_ROOM import _referenced_site_area_ids as _referenced_site_area_ids
+        from blocks.C_IT_ROOM import resolve_active_site_ui_pair
+        return bool(resolve_active_site_ui_pair(dialogue_context))
     except Exception:
         return False
-    for row in candidates:
-        user_text = _text(
-            row.get("source_user_text") or row.get("user") or
-            row.get("user_request") or row.get("user_text")
-        )
-        if not user_text or not _is_site_help_query(user_text):
-            continue
-        # A relevant route/control must be present in this selected pair. A prior
-        # generic discussion of April is not enough to inherit a screenshot target.
-        area_ids = _referenced_site_area_ids({"selected_pairs": [row]})
-        if area_ids:
-            return True
-    return False
 
 
 def _premium_is_existing_ui_screenshot_followup(text: Any, dialogue_context: Any) -> bool:
@@ -7344,9 +7308,7 @@ async def execute(
         # “show a visual”, “explain”, or “add more”. Premium enters IT Room only
         # when the current turn names a real April/UI target, or when a verified
         # active same-dialogue UI screenshot follow-up supplies that target.
-        _site_help_query_for_prepare = (
-            "Покажи на скриншоте где это" if _site_screenshot_followup else (original or current_text)
-        )
+        _site_help_query_for_prepare = original or current_text
         _site_ui_target_confirmed = bool(
             _site_screenshot_followup or _has_april_site_ui_target(_site_help_query_for_prepare)
         )
@@ -7711,6 +7673,14 @@ async def execute(
         except Exception as _world_room_error:
             _apr_timing_log("world_room_context_unavailable", None, error=type(_world_room_error).__name__)
 
+    # Contextual April UI help carries only the exact active screen exchange into
+    # provider memory. Durable dialogue/history records remain untouched.
+    try:
+        from blocks.C_IT_ROOM import apply_active_site_ui_context_to_machine_request as _apply_site_ui_context_anchor
+        _apply_site_ui_context_anchor(request)
+    except Exception as _site_ui_context_error:
+        _apr_timing_log("premium_site_ui_context_anchor_unavailable", None, error=type(_site_ui_context_error).__name__)
+
     # Always consult C_IT_ROOM for the current user turn, even when another render
     # room was selected. Site help is a knowledge lookup, not a mutually exclusive
     # renderer choice; this fixes missing map context for simple voice questions.
@@ -7739,6 +7709,9 @@ async def execute(
                 _current_ui_intent.get("ui_visualization_mode")
                 or ((interpretation.get("visual") or {}).get("ui_visualization_mode") if isinstance(interpretation.get("visual"), dict) else "")
             ).lower()
+            if _current_ui_intent.get("real_screenshot_unavailable") or _current_ui_intent.get("image_generation_blocked"):
+                _ui_visual_requested = False
+                _ui_visual_mode = "text_only"
             _guide_for_visual = _it_context.get("web_interface_guide") if isinstance(_it_context.get("web_interface_guide"), dict) else {}
             _guide_screens = _guide_for_visual.get("screens") if isinstance(_guide_for_visual.get("screens"), list) else []
             _guide_screen_ids = [
@@ -7791,7 +7764,7 @@ async def execute(
             _private_ui_reference_count = _attach_premium_private_ui_reference_images(
                 _selected_visual_rows,
                 visual_context,
-                max_images=(2 if _ui_visual_mode in {"image", "diagram"} else 1),
+                max_images=(2 if _ui_visual_mode == "diagram" else (1 if _ui_visual_requested and _ui_visual_mode == "image" else 0)),
             )
             if isinstance(request.visual_context, dict):
                 request.visual_context["has_private_ui_reference_images"] = bool(_private_ui_reference_count)
@@ -7896,8 +7869,8 @@ async def execute(
                 "visible_controls_and_their_actions": _verified_controls,
                 "actual_visual_style": _global_visual_language,
                 "dynamic_values_policy": "Never copy personal names, April IDs, Google identities, balances, prices, credit quantities, timestamps or other account-specific values from old captures. Use neutral placeholders unless current authenticated server data supplies the value.",
-                "reconstruction_accuracy_policy": "Rebuild the visible screen closely: preserve its dark mobile appearance, card order, relative proportions, spacing, colors, headings, visible wording, icon roles and control grouping. Use only the selected screen and controls relevant to the current request. Do not invent controls, routes or states. Low-resolution references do not provide pixel coordinates.",
-                "renderer_policy": "Interpretation is the only authority for the output format. If it selects image, create a close illustrative image of the actual interface. If it selects diagram, create a readable diagram of the actual screen structure or navigation. If it selects text only, do not render a visual. Private reference captures are never attached to the answer and reconstructed visuals must not be called actual screenshots.",
+                "reconstruction_accuracy_policy": "Use internal screenshots only to read verified layout facts. Never reconstruct an unrequested screen or claim a generated image is a screenshot. Do not invent controls, routes or states. Low-resolution references do not provide pixel coordinates.",
+                "renderer_policy": "A screenshot means an authentic captured screen, never a generated imitation. If no exact public/current capture is available, do not call the image generator and say so. Generate an illustrative mockup only when the user explicitly asks for a mockup. Render a diagram only when Interpretation explicitly selected diagram; otherwise stay text-only. Private reference captures are never attached to the answer.",
                 "private_visual_reference_images_sent_to_model": int(_private_ui_reference_count),
                 "private_visual_reference_policy": "Any accompanying private reference image is supplied only so the model can read the actual layout. It is not a user attachment, not the current user's live screen, not an edit source, and never part of the answer SceneContract.",
             }
