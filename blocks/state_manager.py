@@ -3905,11 +3905,22 @@ def search_dialogue_context(
         or explicit_topic_fragment
         or _text(query_interpretation.get("search_scope")).upper() in {"ALL_DIALOGUE_HISTORY", "HISTORY_ONLY", "EXPLICIT_HISTORY"}
     )
+    _pre_pragmatic = query_interpretation.get("pragmatic_features") if isinstance(query_interpretation.get("pragmatic_features"), dict) else {}
+    correction_preload = bool(
+        query_interpretation.get("active_branch_repair")
+        or query_interpretation.get("previous_answer_reference")
+        or _pre_pragmatic.get("active_branch_repair")
+        or _pre_pragmatic.get("previous_answer_reference")
+        or _pre_pragmatic.get("correction")
+    )
     site_navigation_preload = bool(
-        query_interpretation.get("site_navigation_request")
-        or _text(query_interpretation.get("topic_reference")).upper() == "SITE_NAVIGATION"
-        or ((query_interpretation.get("features") or {}).get("site_navigation_request")
-            if isinstance(query_interpretation.get("features"), dict) else False)
+        (
+            query_interpretation.get("site_navigation_request")
+            or _text(query_interpretation.get("topic_reference")).upper() == "SITE_NAVIGATION"
+            or ((query_interpretation.get("features") or {}).get("site_navigation_request")
+                if isinstance(query_interpretation.get("features"), dict) else False)
+        )
+        and not correction_preload
     )
     latest_exchange_available = bool(latest_exchange_analysis.get("available"))
     latest_exchange_independent_request = bool(
@@ -3920,6 +3931,7 @@ def search_dialogue_context(
         and not explicit_history_preload
         and not resume_key
         and not explicit_prior_pointer_preload
+        and not correction_preload
     )
     # The contextual interpretation is authoritative. A stale TOPIC_CONTINUATION
     # or previous_answer_reference flag from the pre-pass cannot reopen the archive
@@ -3955,13 +3967,14 @@ def search_dialogue_context(
         or (resume_key.startswith("legacy-memory-") and resume_key == f"legacy-memory-{_text(row.get('id'))}")
     )), None) if resume_key else None
     pragmatic_features = query_interpretation.get("pragmatic_features") if isinstance(query_interpretation.get("pragmatic_features"), dict) else {}
-    correction_turn = bool(_looks_like_topic_correction(query) or pragmatic_features.get("correction"))
+    correction_turn = bool(correction_preload or _looks_like_topic_correction(query) or pragmatic_features.get("correction"))
     retrieval_query = _clarification_target_text(query) if correction_turn else _text(query)
     reference_followup = _looks_like_referential_followup(query) or correction_turn or history_recap_topic_reentry
     history_request = bool(query_interpretation.get("history_request") or pre_context_history_request)
     new_topic_request = bool(
         (query_interpretation.get("explicit_topic_switch") or query_interpretation.get("explicit_topic_introduction"))
         and not history_request
+        and not correction_turn
     )
     interpreted_direction = _text(query_interpretation.get("direction"))
     interpreted_intent = _text(query_interpretation.get("primary_intent"))
@@ -5331,7 +5344,7 @@ def search_dialogue_context(
     })
     if (
         site_navigation_request or social_conversation_opener or standalone_named_action
-    ) and not history_request and not resume_anchor_row and not (
+    ) and not history_request and not resume_anchor_row and not correction_turn and not (
         latest_exchange_link or answer_to_april_question or short_answer_to_open_slot
     ):
         # Product navigation, plain social openers, and complete imperative
