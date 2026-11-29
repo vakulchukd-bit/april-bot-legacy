@@ -10504,6 +10504,12 @@ def search_dialogue_context(
         and not time_filter.get("applied")
         and not route_blocked
     )
+    # A strong direct match to April's latest answer outranks the generic
+    # independent-payload heuristic. The latter is useful for new, self-contained
+    # requests, but it must not detach a continuation that explicitly extends or
+    # visually develops the just-answered subject.
+    if latest_answer_followup:
+        latest_exchange_independent_request = False
     answer_invitation_reply = bool(
         latest_route_row
         and answer_has_topic_vector
@@ -10557,6 +10563,10 @@ def search_dialogue_context(
                 )
             )
             or same_subject_active_revisit
+            # The independently verified latest-answer match is authoritative
+            # even when the user also names a new output modality or a noun that
+            # makes the generic subject-vector heuristic look independent.
+            or latest_answer_followup
         )
     )
     route_decision = "UNCHANGED"
