@@ -6,6 +6,12 @@ machine-readable interpretation without creating another route.
 """
 from __future__ import annotations
 
+from blocks.interpretation_identity import (
+    is_explicit_clarification_reframe,
+    build_scene_intent_contract,
+    refresh_scene_intent_contract,
+)
+
 from dataclasses import dataclass
 import hashlib
 import json
@@ -3434,6 +3440,7 @@ def _infer_dialogue_act_profile(
     numeric_anchors = signature.get("numeric_anchors") if isinstance(signature.get("numeric_anchors"), list) else []
     has_independent_payload = bool(meaningful_subjects or output_forms or numeric_anchors)
     short = len(tokens) <= 9
+    explicit_reframe = is_explicit_clarification_reframe(text)
     has_deictic_reference = bool(token_set & {
         "это", "этот", "эта", "эту", "этого", "этой", "этом", "эти", "тот", "та", "ту",
         "того", "он", "она", "оно", "они", "его", "ее", "её", "ей", "ему", "им", "их",
@@ -3581,7 +3588,7 @@ def _infer_dialogue_act_profile(
         r"не\s+то,?\s+что\s+я\s+просил\w*|you\s+(?:mixed\s+it\s+up|got\s+it\s+mixed\s+up)|"
         r"you\s+were\s+supposed\s+to|you\s+(?:are|keep)\s+mixing\s+(?:it\s+)?up)\b",
         low, flags=re.IGNORECASE,
-    ))
+    )) or explicit_reframe
     selection_followup_candidate = _looks_like_selection_followup(text)
     clarification = has_phrase(clarification_terms)
     explanation_request = has_phrase(explanation_terms) or (interrogative and bool(token_set & {"почему", "как", "зачем", "why", "how"}))
@@ -3592,6 +3599,7 @@ def _infer_dialogue_act_profile(
         and (
             previous_answer_reference
             or explicit_previous_answer_correction
+            or explicit_reframe
             or (
                 short and (correction or dissatisfaction or revision_request)
                 and ((not meaningful_subjects and not numeric_anchors) or has_deictic_reference or topic_reference_fragment or bool(re.search(
@@ -3692,8 +3700,8 @@ def _infer_dialogue_act_profile(
         "strong_anaphoric_reference": bool(strong_anaphoric_reference),
         "waiting_acknowledgement": bool(waiting_acknowledgement),
         "topic_reference_fragment": bool(topic_reference_fragment),
-        "previous_answer_reference": bool(previous_answer_reference),
-        "active_branch_repair": bool(not explicit_topic_introduction and (correction_of_active or previous_answer_reference)),
+        "previous_answer_reference": bool(previous_answer_reference or explicit_reframe),
+        "active_branch_repair": bool(explicit_reframe or (not explicit_topic_introduction and (correction_of_active or previous_answer_reference))),
         "factual_verification_request": bool(factual_verification_request),
         "tone": tone,
         "recommended_response_action": (
@@ -3718,8 +3726,8 @@ def _infer_dialogue_act_profile(
             "strong_anaphoric_reference": bool(strong_anaphoric_reference),
             "topic_reference_fragment": bool(topic_reference_fragment),
             "has_independent_payload": bool(has_independent_payload),
-            "previous_answer_reference": bool(previous_answer_reference),
-            "active_branch_repair": bool(not explicit_topic_introduction and (correction_of_active or previous_answer_reference)),
+            "previous_answer_reference": bool(previous_answer_reference or explicit_reframe),
+            "active_branch_repair": bool(explicit_reframe or (not explicit_topic_introduction and (correction_of_active or previous_answer_reference))),
             "selection_followup_candidate": bool(selection_followup_candidate),
             "explicit_previous_answer_correction": bool(explicit_previous_answer_correction),
             "factual_verification_request": bool(factual_verification_request),
@@ -3739,7 +3747,14 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
         user_name_question = is_current_user_name_question(source)
         identity_topic = "APRIL_PROJECT_IDENTITY" if identity_question else ("CURRENT_USER_PROFILE" if user_name_question else "UNSPECIFIED")
         identity_reason = ("independent_april_project_identity_question" if identity_question else ("authenticated_user_name_question" if user_name_question else "bare_visual_command_needs_subject"))
+        identity_scene_contract = build_scene_intent_contract(
+            primary_intent="NEW_INFORMATION", direction="ANSWER_NEW_REQUEST",
+            dialogue_relation="NEW", topic_reference=identity_topic,
+            requires_memory=False, history_request=False, active_branch_repair=False,
+            site_navigation_request=False, request_text=source,
+        )
         return {
+            "scene_contract": identity_scene_contract,
             "schema": "april_request_semantics_v1",
             "primary_intent": "NEW_INFORMATION",
             "direction": "ANSWER_NEW_REQUEST",
@@ -3785,8 +3800,14 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
     low, tokens = _semantic_normalize(source)
     token_set = set(tokens)
     if not low:
+        empty_scene_contract = build_scene_intent_contract(
+            primary_intent="NEW_INFORMATION", direction="ANSWER_NEW_REQUEST",
+            dialogue_relation="NEW", topic_reference="UNSPECIFIED",
+            requires_memory=False, history_request=False, active_branch_repair=False,
+            site_navigation_request=False, request_text=source,
+        )
         return {
-            "schema": "april_request_semantics_v1", "method": "rules_fuzzy_lexical_v1",
+            "schema": "april_request_semantics_v1", "scene_contract": empty_scene_contract, "method": "rules_fuzzy_lexical_v1",
             "primary_intent": "NEW_INFORMATION", "direction": "ANSWER_NEW_REQUEST",
             "time_scope": "UNSPECIFIED", "topic_reference": "UNSPECIFIED",
             "requires_memory": False, "history_request": False, "search_scope": "CURRENT_DIALOGUE",
@@ -4040,10 +4061,13 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
     # apply it when the user explicitly switches to another topic.
     explicit_request_restatement_repair = bool(
         not explicit_topic_switch
-        and re.search(
-            r"\bя\s+(?:(?:же|ведь|только)\s+)?(?:(?:тебя|тебе)\s+)?"
-            r"(?:спрашивал\w*|спрашивала|спросил\w*|спросила|попросил\w*|попросила|просил\w*|просила)\b",
-            low, re.IGNORECASE,
+        and (
+            is_explicit_clarification_reframe(source)
+            or re.search(
+                r"\bя\s+(?:(?:же|ведь|только)\s+)?(?:(?:тебя|тебе)\s+)?"
+                r"(?:спрашивал\w*|спрашивала|спросил\w*|спросила|попросил\w*|попросила|просил\w*|просила)\b",
+                low, re.IGNORECASE,
+            )
         )
     )
     context_dependent_reaction = bool(dialogue_act_profile.get("context_dependent_reaction")) or explicit_request_restatement_repair
@@ -4286,16 +4310,26 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
         and not explicit_historical_artifact_reference
     )
     if site_navigation_request:
-        primary_intent = "NEW_INFORMATION"
-        direction = "ANSWER_NEW_REQUEST"
         topic_reference = "SITE_NAVIGATION"
-        time_scope = "UNSPECIFIED"
-        requires_memory = False
         history_request = False
-        search_scope = "CURRENT_DIALOGUE"
-        intent_score = 0
-        relation_hint = "NEW"
-        reason = "site_navigation_request_overrides_history_keyword"
+        if active_branch_repair or previous_answer_reference or explicit_request_restatement_repair:
+            primary_intent = "TOPIC_CONTINUATION"
+            direction = "RESOLVE_AGAINST_RECENT_BRANCH"
+            time_scope = "ACTIVE_DIALOGUE"
+            requires_memory = True
+            search_scope = "TOPIC_OR_ACTIVE_CONTEXT"
+            intent_score = max(int(intent_score or 0), 3)
+            relation_hint = "CONTINUE"
+            reason = "site_navigation_clarification_preserves_active_dialogue"
+        else:
+            primary_intent = "NEW_INFORMATION"
+            direction = "ANSWER_NEW_REQUEST"
+            time_scope = "UNSPECIFIED"
+            requires_memory = False
+            search_scope = "CURRENT_DIALOGUE"
+            intent_score = 0
+            relation_hint = "NEW"
+            reason = "site_navigation_request_is_independent_task"
 
     # Dialogue-based conceptual portrait is both a NEW visual deliverable and a
     # HISTORY-backed task. Do not confuse generic "на фото" phrasing with an
@@ -4570,8 +4604,16 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
         "avoid_cross_topic_injection": True,
         "do_not_invent_missing_history": True,
     }
+    scene_contract = build_scene_intent_contract(
+        primary_intent=primary_intent, direction=direction,
+        dialogue_relation=relation_hint, topic_reference=topic_reference,
+        requires_memory=requires_memory, history_request=history_request,
+        active_branch_repair=active_branch_repair or explicit_request_restatement_repair,
+        site_navigation_request=site_navigation_request, request_text=source,
+    )
     return {
         "schema": "april_request_semantics_v1",
+        "scene_contract": scene_contract,
         "primary_intent": primary_intent,
         "direction": direction,
         "time_scope": time_scope,
