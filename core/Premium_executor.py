@@ -7120,6 +7120,29 @@ async def execute(
         identity=identity,
         semantic_interpretation=semantic_interpretation,
     )
+    # Interpretation may infer an adaptive structured view (for example, a
+    # mission diagram for a full spacecraft overview) after the initial task
+    # decomposition. Keep that decision synchronized with the sequence that is
+    # later sent to Provider, progressive rendering and persistence.
+    _interpreted_intent = interpretation.get("intent") if isinstance(interpretation.get("intent"), dict) else {}
+    _interpreted_outputs = [
+        _text(value).lower() for value in (_interpreted_intent.get("requested_outputs") or [])
+        if _text(value)
+    ]
+    if question_sequence and _interpreted_outputs:
+        _sequence_target = question_sequence[-1] if isinstance(question_sequence[-1], dict) else None
+        if _sequence_target is not None:
+            _sequence_outputs = [
+                _text(value).lower() for value in (_sequence_target.get("output_types") or ["text"])
+                if _text(value)
+            ]
+            for _modality in _interpreted_outputs:
+                if _modality != "text" and _modality not in _sequence_outputs:
+                    _sequence_outputs.append(_modality)
+            _sequence_target["output_types"] = list(dict.fromkeys(_sequence_outputs or ["text"]))
+            _sequence_contract = _sequence_target.get("action_contract")
+            if isinstance(_sequence_contract, dict):
+                _sequence_contract["output_types"] = list(_sequence_target["output_types"])
     if selected_source_artifact:
         _selected_family = _artifact_family(selected_source_artifact.get("family"))
         if _selected_family and _selected_family != "image":
@@ -7175,6 +7198,72 @@ async def execute(
     request_structure = interpretation.setdefault("request_structure", {})
     request_structure["active_branch_artifact_index"] = active_branch_artifact_index
     request_structure["question_sequence"] = question_sequence
+    # A local request-quality audit is attached to the same canonical
+    # interpretation. It records whether the goal/action/target were resolved,
+    # whether clarification is actually needed, and which dialogue source won.
+    _question_actions = []
+    _question_targets = []
+    _question_constraints = []
+    _question_success_criteria = []
+    _resolved_target_count = 0
+    for _question_item in question_sequence[:12]:
+        if not isinstance(_question_item, dict):
+            continue
+        _action_contract = _question_item.get("action_contract") if isinstance(_question_item.get("action_contract"), dict) else {}
+        _action_value = _text(_action_contract.get("action") or _question_item.get("semantic_intent"))[:80]
+        _resolved_target = _text(_action_contract.get("target") or _question_item.get("topic_reference") or _question_item.get("subject"))[:180]
+        _target_value = _resolved_target or _text(_question_item.get("request"))[:180]
+        if _action_value:
+            _question_actions.append(_action_value)
+        if _target_value:
+            _question_targets.append(_target_value)
+        if _resolved_target:
+            _resolved_target_count += 1
+        _must_not = _action_contract.get("must_not") if isinstance(_action_contract.get("must_not"), list) else []
+        _constraints = _action_contract.get("constraints") if isinstance(_action_contract.get("constraints"), list) else []
+        for _constraint in [*_must_not, *_constraints]:
+            _constraint_text = _text(_constraint)[:220]
+            if _constraint_text and _constraint_text not in _question_constraints:
+                _question_constraints.append(_constraint_text)
+        _criteria = _action_contract.get("success") if isinstance(_action_contract.get("success"), list) else _action_contract.get("success_criteria")
+        if isinstance(_criteria, list):
+            for _criterion in _criteria:
+                _criterion_text = _text(_criterion)[:220]
+                if _criterion_text and _criterion_text not in _question_success_criteria:
+                    _question_success_criteria.append(_criterion_text)
+    _request_audit_intent = interpretation.get("intent") if isinstance(interpretation.get("intent"), dict) else {}
+    _request_audit_dialogue = interpretation.get("dialogue") if isinstance(interpretation.get("dialogue"), dict) else {}
+    _clarification_needed = bool(
+        _request_audit_intent.get("clarification_needed")
+        or any(bool((item.get("action_contract") or {}).get("clarification_needed")) for item in question_sequence if isinstance(item, dict))
+    )
+    _latest_answer_relation_audit = dialogue_context.get("latest_answer_relation") if isinstance(dialogue_context.get("latest_answer_relation"), dict) else {}
+    _selected_pair_count_audit = len(dialogue_context.get("selected_pairs") or []) if isinstance(dialogue_context.get("selected_pairs"), list) else 0
+    request_structure["premium_request_audit"] = {
+        "schema": "april_premium_request_audit_v1",
+        "performed": True,
+        "mode": "LOCAL_SEMANTIC_AND_DIALOGUE_AUDIT",
+        "current_request_preserved": bool(_text(original or current_text)),
+        "task_count": max(1, len(question_sequence)),
+        "actions": list(dict.fromkeys(_question_actions))[:12],
+        "targets": list(dict.fromkeys(_question_targets))[:12],
+        "target_resolved_count": _resolved_target_count,
+        "request_quality": "CLARIFICATION_REQUIRED" if _clarification_needed else "ACTIONABLE_WITH_AVAILABLE_CONTEXT",
+        "actionable": bool(question_sequence) and not _clarification_needed,
+        "well_formed_enough_to_answer": bool(question_sequence) and not _clarification_needed,
+        "constraints": _question_constraints[:16],
+        "success_criteria": _question_success_criteria[:12],
+        "requested_outputs": list(dict.fromkeys(_interpreted_outputs or ["text"])),
+        "clarification_needed": _clarification_needed,
+        "dialogue_relation": _text(_request_audit_dialogue.get("relation") or dialogue_context.get("relation") or "NEW")[:32],
+        "latest_answer_match": bool(_latest_answer_relation_audit.get("matched")),
+        "latest_answer_message_id": _text(_latest_answer_relation_audit.get("message_id"))[:120],
+        "selected_history_pair_count": _selected_pair_count_audit,
+        "history_search_requested": bool(semantic_interpretation.get("history_request") or semantic_interpretation.get("requires_memory")),
+        "transition_classification": _text(transition_analysis.get("classification"))[:64],
+        "response_strategy": _text(transition_analysis.get("response_strategy"))[:64],
+        "ambiguity_policy": "ANSWER_CLEAR_PARTS_AND_ASK_ONE_FOCUSED_QUESTION_ONLY_WHEN_REQUIRED",
+    }
     request_structure["answer_sequence_in_order"] = True
     request_structure["question_search_engine"] = "state_manager_per_question_semantic_v5_recent_10_branch_link"
     request_structure["semantic_interpretation"] = semantic_interpretation
@@ -7243,22 +7332,38 @@ async def execute(
     # before room selection and renderer planning. This keeps UI navigation semantic,
     # request-scoped, and independent of a second model call.
     try:
-        from blocks.C_IT_ROOM import prepare_site_help_interpretation as _prepare_site_help_interpretation
+        from blocks.C_IT_ROOM import (
+            prepare_site_help_interpretation as _prepare_site_help_interpretation,
+            _has_site_ui_target as _has_april_site_ui_target,
+        )
         _site_screenshot_followup = _premium_is_existing_ui_screenshot_followup(
             original or current_text, dialogue_context
         )
-        # A short follow-up such as “А на скриншоте покажи” resolves the subject
-        # against the confirmed same-dialogue IT Room branch. Internal captures are
-        # private visual maps only; they are never delivered as answer images.
+        # C_IT_ROOM has a broad natural-language semantic detector. It must not
+        # capture general science/engineering requests merely because they say
+        # “show a visual”, “explain”, or “add more”. Premium enters IT Room only
+        # when the current turn names a real April/UI target, or when a verified
+        # active same-dialogue UI screenshot follow-up supplies that target.
         _site_help_query_for_prepare = (
             "Покажи на скриншоте где это" if _site_screenshot_followup else (original or current_text)
         )
-        _site_help_prepared = _prepare_site_help_interpretation(
-            interpretation,
-            _site_help_query_for_prepare,
-            question_sequence=question_sequence,
-            recent_context=dialogue_context,
+        _site_ui_target_confirmed = bool(
+            _site_screenshot_followup or _has_april_site_ui_target(_site_help_query_for_prepare)
         )
+        _site_help_prepared = False
+        if _site_ui_target_confirmed:
+            _site_help_prepared = _prepare_site_help_interpretation(
+                interpretation,
+                _site_help_query_for_prepare,
+                question_sequence=question_sequence,
+                recent_context=dialogue_context,
+            )
+        else:
+            _apr_timing_log(
+                "premium_it_room_skipped_no_ui_target", None,
+                request_chars=len(_text(original or current_text)),
+                screenshot_followup=bool(_site_screenshot_followup),
+            )
         _site_explicit_visual_followup = bool(
             _site_help_prepared and (
                 _site_screenshot_followup
