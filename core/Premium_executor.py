@@ -60,6 +60,7 @@ from blocks.Premium_interpretation_identity import (
     _bare_image_object_request,
     _detect_image_modification,
     _detect_contextual_image_edit,
+    refresh_scene_intent_contract as _refresh_scene_intent_contract,
 )
 from blocks.Premium_provider_router import generate_text
 from blocks.text_module import package_provider_response
@@ -7230,6 +7231,34 @@ async def execute(
     }
     request_structure["answer_sequence_in_order"] = True
     request_structure["question_search_engine"] = "state_manager_per_question_semantic_v5_recent_10_branch_link"
+    # Finalize the common request/scene contract only after dialogue arbitration.
+    # This keeps Free and Premium aligned when the memory engine reclassifies a
+    # clarification as a continuation of the active exchange.
+    try:
+        # The shared helper is imported with Premium interpretation symbols above.
+        _input_modalities = ["text"]
+        if has_voice_input:
+            _input_modalities.append("voice_transcript")
+        if visual_context:
+            _input_modalities.append("image")
+        if file_inputs or file_contents:
+            _input_modalities.append("file")
+        _refresh_scene_intent_contract(
+            semantic_interpretation, original or current_text,
+            dialogue_relation=_text(dialogue_context.get("relation") or semantic_interpretation.get("relation_hint") or "NEW"),
+            task_count=len(question_sequence),
+            requested_outputs=(
+                (interpretation.get("intent") or {}).get("requested_outputs")
+                if isinstance(interpretation.get("intent"), dict)
+                else ["text"]
+            ),
+            input_modalities=_input_modalities,
+        )
+    except Exception as _scene_contract_refresh_error:
+        _apr_timing_log(
+            "request_scene_contract_refresh_failed", None,
+            error=type(_scene_contract_refresh_error).__name__,
+        )
     request_structure["semantic_interpretation"] = semantic_interpretation
     request_structure["dialogue_retrieval_plan"] = dict(dialogue_retrieval_plan)
     request_structure["dialogue_transition_analysis"] = transition_analysis
