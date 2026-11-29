@@ -23,6 +23,7 @@ from blocks.C_ARTIFACT_CONTRACT import (
     add_room_contribution,
     create_artifact,
 )
+from blocks.request_intent_contract import classify_navigation_domain
 
 ROOM_ID = "C_WORLD_ROOM"
 GOOGLE_API_KEY_ENV_NAMES = ("APRIL_GOOGLE_MAPS_API_KEY", "GOOGLE_MAPS_API_KEY")
@@ -367,6 +368,11 @@ def _travel_mode(text: str) -> str:
 def _navigation_intent(text: str) -> tuple[bool, bool]:
     normalized = _normalize(text)
     low = normalized.lower()
+    navigation_domain = classify_navigation_domain(normalized)
+    # Digital communities, chats, pages and app sections are not physical
+    # destinations. Keep them in C.IT_ROOM even when the user says "как пройти".
+    if navigation_domain.get("domain") in {"APRIL_UI", "DIGITAL_SPACE"}:
+        return False, False
     route_keyword = any(word in low for word in _ROUTE_WORDS)
     route_action = any(term in low for term in (
         "рассчитай маршрут", "нужен маршрут", "дай маршрут", "карта проезда",
@@ -387,11 +393,18 @@ def _navigation_intent(text: str) -> tuple[bool, bool]:
     ))
     # Natural speech often states a starting location and then says "мне надо
     # пройти к ...". Accept that as navigation without requiring "от X до Y".
+    physical_route_evidence = bool(
+        navigation_domain.get("domain") == "PHYSICAL_WORLD"
+        or has_endpoints
+        or natural_origin_anchor
+    )
     route = bool(
-        route_keyword
-        and (route_action or has_endpoints or natural_destination_action)
-        or (natural_origin_anchor and natural_destination_action)
-        or (natural_origin_anchor and route_action and any(term in low for term in ("на карте", "карту", "укажи путь")))
+        physical_route_evidence
+        and (
+            (route_keyword and (route_action or has_endpoints or natural_destination_action))
+            or (natural_origin_anchor and natural_destination_action)
+            or (natural_origin_anchor and route_action and any(term in low for term in ("на карте", "карту", "укажи путь")))
+        )
     )
     place_keyword = any(word in low for word in _PLACE_WORDS)
     place_action = any(term in low for term in (
@@ -419,6 +432,9 @@ def _navigation_intent(text: str) -> tuple[bool, bool]:
 def resolve_navigation_plan(current_text: str, selected_pairs: Optional[list[Any]] = None) -> Optional[dict[str, Any]]:
     """Return a deterministic route/places plan, or None for normal chat."""
     current = _normalize(current_text)
+    navigation_domain = classify_navigation_domain(current)
+    if navigation_domain.get("domain") in {"APRIL_UI", "DIGITAL_SPACE"}:
+        return None
     route_intent, place_intent = _navigation_intent(current)
     # Bare visual commands have no independent subject. Reuse a route only
     # when the existing interpretation layer classifies the utterance as a
