@@ -1642,7 +1642,11 @@ def _select_ui_function_catalog(machine_request: Any, site_map: Dict[str, Any]) 
         for area_id in area_ids:
             requested.update(_UI_AREA_FUNCTION_IDS.get(area_id, []))
     if overview:
-        requested = {str(item.get("id")) for item in APRIL_UI_FUNCTION_CATALOG["functions"] if isinstance(item, dict)}
+        # The user-facing site inventory must never mix in protected admin tools.
+        requested = {
+            str(item.get("id")) for item in APRIL_UI_FUNCTION_CATALOG["functions"]
+            if isinstance(item, dict) and not str(item.get("id") or "").startswith("admin_")
+        }
     functions = [dict(item) for item in APRIL_UI_FUNCTION_CATALOG["functions"] if isinstance(item, dict) and item.get("id") in requested]
     return {
         "schema": APRIL_UI_FUNCTION_CATALOG["schema"],
@@ -1948,6 +1952,8 @@ def _select_ui_screen_registry(query: str, site_map: Dict[str, Any]) -> Dict[str
     for screen in APRIL_UI_SCREEN_REGISTRY.get("screens", []):
         screen_id = str(screen.get("id") or "")
         route = str(screen.get("route") or "")
+        if str(screen.get("audience") or "").lower() in {"только администратор", "administrator only", "admin"} or screen_id.startswith("admin_"):
+            continue
         if unresolved_ui_control and not full:
             continue
         if screen_id.startswith("render_") and not full:
@@ -2317,7 +2323,7 @@ APRIL_UI_HELP_PLAYBOOK = {
         "Если причина не видна из исходников, попросить скриншот текущего экрана с кнопкой. Разметку стрелкой/обводкой обещать только после получения реального скриншота.",
         "Не утверждать, что April сама нажала кнопку, изменила настройку, отправила форму или завершила оплату.",
     ],
-    "visual_help": "Внутренние снимки IT Room — только карта для чтения интерфейса: распознавания реальных карточек, видимых подписей, порядка блоков, цветов, относительного расположения и состояний. Не прикладывать эти снимки пользователю как готовый ответ. Формат результата выбирает Interpretation по смыслу и действию текущей реплики с учётом выбранной ветки диалога: diagram/SVG — если выбрана схема; image — если выбрана иллюстративная реконструкция внешнего вида; text — если достаточно объяснения. Слово «скриншот» само по себе не выбирает image и не разрешает выдавать внутренний PNG. Любая сгенерированная реконструкция должна быть обозначена как иллюстрация, а не настоящий снимок. Точные пиксельные стрелки без геометрии реального пользовательского снимка запрещены.",
+    "visual_help": "Внутренние снимки IT Room — только приватные эталоны для чтения видимых страниц и подписей; никогда не прикладывать их пользователю. По умолчанию отвечай текстом. Схему интерфейса показывай только когда Interpretation явно выбрала diagram. Сгенерированный макет экрана разрешён только при прямой просьбе пользователя создать иллюстративный макет; обычное «покажи», «как выглядит» или «покажи скриншот» не разрешает генерацию макета. Запрос настоящего скриншота удовлетворяй только реальным захватом текущего/предоставленного экрана; если его нет, честно сообщи об этом и объясни путь словами. Точные стрелки/координаты запрещены без реальной геометрии пользовательского снимка.",
     "source_limits": [
         "Все элементы подтверждены только предоставленным архивом кода; production-домен и текущая сборка напрямую не проверялись.",
         "Схема по исходникам не является живым скриншотом и не доказывает текущую доступность кнопки на аккаунте пользователя.",
@@ -4459,23 +4465,23 @@ APRIL_IT_ROOM_REMOTE_CONFIG = {
     "integration_status": "local knowledge and visual evidence registry updated; remote HTTP client/server is still not provisioned by this module",
     "screenshot_assets": "Privacy-sanitized captures in blocks/assets/it_room/screenshots/ are private visual references for the assistant. They are not user-facing downloads, answer attachments or public screenshot URLs.",
     "plan_source_requirement": "The caller must populate routing.authenticated_plan from a server-verified entitlement before requesting a personalized guide. Do not trust a dataclass default value.",
-    "screenshot_requirement": "Resolve the selected asset with resolve_april_ui_screenshot(asset_id) and pass it only as private vision context. Read the actual page composition, visible labels, card order and relative positions. Never return the source PNG; let the current Interpretation choose text, a screen diagram or a close illustrative screen reconstruction. If no reference exists, use only verified source descriptions and disclose uncertainty.",
+    "screenshot_requirement": "Resolve a selected asset only as private reading context for verified visible labels and layout. Never return private reference PNGs. Default to concise user-facing text. Render a screen/navigation diagram only when the current Interpretation explicitly selects diagram. Generate an illustrative UI mockup only when the user explicitly asks for a mockup. A request for a screenshot must never trigger synthetic image generation: show only a genuine current/user-supplied capture when one is actually available; otherwise say that no real capture is available and explain the verified path in words.",
 }
 
 APRIL_WEB_VISUAL_GUIDE = {
     "schema": "april.web_visual_guide.v1",
-    "purpose": "Understand the real April interface from its private visual maps and verified control descriptions. Explain it in ordinary user language; create a close screen illustration or a screen/interaction diagram only when the current Interpretation selects that output.",
+    "purpose": "Understand the real April interface from private reading references and verified visible-control descriptions. Explain it in ordinary user language. Use text by default, a screen/navigation diagram only when Interpretation explicitly selects diagram, and an illustrative screen mockup only on the user's explicit request for a mockup. Never synthesize an image in response to a request for a real screenshot.",
     "reference_policy": "Internal screenshots and screen captures are reading references only. They are not answer attachments, not proof of the user's current account state and not permission to copy old personal/dynamic values.",
     "modes": {
         "text_only": "Explain the actual visible page/control in clear user language; do not create a visual block.",
-        "illustrative_screen": "When Interpretation selects image, reconstruct the actual visible layout closely from screen appearance, relative landmarks, visible labels, card hierarchy, controls and visual style. Mark it as an illustrative reconstruction, never as a live screenshot.",
+        "illustrative_screen": "Only when the user explicitly asks for an illustrative UI mockup, reconstruct the selected visible layout from verified landmarks and labels. Mark it clearly as an illustration, never as a live screenshot. An image output flag alone is not sufficient for a UI mockup.",
         "screen_diagram": "When Interpretation selects diagram, show the actual page/card/control structure or the ordered path between controls using readable labels and relationships, not internal module names.",
         "authentic_screenshot": "Only a current screenshot explicitly supplied by the user or captured from the authorized live build may be shown or annotated. A private IT Room reference image is never itself a user deliverable."
     },
     "annotation_rules": [
         "Identify one exact target control and its parent screen before marking it.",
         "Read APRIL_UI_VISUAL_EVIDENCE assets privately to understand page structure, card order, colors, spacing, visible words and visual hierarchy. Do not attach these internal assets to the answer.",
-        "Use the selected screen's visible title, exact labels, relative positions, appearance and action descriptions as grounding for a user-facing reconstruction.",
+        "Use the selected screen's verified visible title, exact labels, relative positions and action descriptions to explain the interface. Do not create a screen image unless the user explicitly requested an illustrative mockup.",
         "Do not include internal component names, room IDs, screen IDs, control IDs, Python module names or API implementation labels in generated visuals or normal user-facing explanations.",
         "For an illustrative screen, reproduce the visible structure and labels closely while replacing personal and dynamic values with neutral placeholders; label it as illustrative.",
         "For exact arrows/circles, require a current user-supplied or authorized live screenshot with actual geometry; never estimate pixel coordinates from internal low-resolution references.",
@@ -4749,9 +4755,9 @@ def select_april_ui_visual_evidence(query: str, plan: str = "unknown", limit: in
 
 
 
-def select_april_web_interface_guide(machine_request: Any, limit: int = 8) -> Dict[str, Any]:
+def select_april_web_interface_guide(machine_request: Any, limit: int = 8, query_override: str = "") -> Dict[str, Any]:
     """Return focused route/control/visual guidance from the full room atlas."""
-    query = _current_user_query(machine_request)
+    query = query_override or _current_user_query(machine_request)
     plan = _april_request_plan(machine_request)
     full_overview = _site_full_interface_overview_requested(query)
     ranked_controls = []
@@ -5465,7 +5471,7 @@ APRIL_API_ARCHITECTURE = {
         "Do not expose APRIL_WEB_TO_BOT_TOKEN or any API secret to users; do not advise them to paste secrets into chat.",
         "Do not tell the user to browse /api/v1/chat in order to use a feature; their normal entry point is the Web UI.",
         "The attached repository shows architecture, not live service health, production credentials, or runtime entitlement for a particular account.",
-        "Internal IT Room captures are private visual references for reading the real interface. They are never answer attachments. When Interpretation selects image, create a close illustrative reconstruction grounded in the selected screen and controls; when it selects diagram, show the actual screen structure or navigation; when it selects text, answer in words only. Never call a reconstruction a real/live screenshot. Exact pixel annotations require a current user-supplied or authorized live capture.",
+        "Internal IT Room captures are private references for reading the real interface, never answer attachments. Default to text. Render a diagram only when Interpretation explicitly selected diagram. Create an illustrative reconstruction only when the user explicitly asked for an illustrative mockup; an image flag, generic 'show' or 'screenshot' wording cannot authorize it. Never fabricate or label a generated image as a real screenshot. Exact pixel annotations require a current user-supplied or authorized live capture.",
     ],
 }
 
@@ -5702,10 +5708,10 @@ _SITE_NAVIGATION_ACTION_RE = re.compile(
 _SITE_UI_TARGET_RE = re.compile(
     r"(?:кабинет|профил\w*|аккаунт|раздел|кнопк\w*|меню|сайт|интерфейс|страниц\w*|"
     r"истор\w*\s+диалог\w*|сообществ\w*|тариф\w*|подписк\w*|памят\w*|удален\w*|"
-    r"поддержк\w*|community|profile|account|settings|history|support|help center|features|capabilities|"
+    r"поддержк\w*|current\s+plan|video\s+wallet|april\s+id|community|profile|account|settings|history|support|help center|features|capabilities|"
     r"april\s+(?:web|interface|site|screen|account|profile)|април\w*.{0,25}(?:сайт|интерфейс|страниц|профил|настройк)|"
-    r"эйприл\w*.{0,25}(?:сайт|интерфейс|страниц|профил|настройк)|скриншот\w*|снимок\s+экрана|"
-    r"screen\s+(?:of\s+)?april|screenshot|website|web\s+interface|ui\b)",
+    r"эйприл\w*.{0,25}(?:сайт|интерфейс|страниц|профил|настройк)|"
+    r"screen\s+(?:of\s+)?april|website|web\s+interface|ui\b)",
     re.IGNORECASE,
 )
 _SITE_GENERIC_MEDIA_RE = re.compile(
@@ -6312,128 +6318,478 @@ def _interpretation_semantic_features(interpretation: Any) -> Dict[str, Any]:
     return dict(semantics) if isinstance(semantics, dict) else {}
 
 
-def _active_site_ui_followup(interpretation: Any, query: str, recent_context: Any) -> Dict[str, Any]:
-    """Resolve an elliptical control question against the active April-UI exchange.
-
-    A state-manager relation label is advisory, not a hard gate: the semantic
-    pre-interpreter can label "what does the green button do?" as NEW even when
-    the selected active pair is plainly an April interface explanation.
-    """
-    if not isinstance(recent_context, dict) or not isinstance(interpretation, dict):
-        return {}
-    # previous_answer_reference is deliberately broad: it also describes ordinary
-    # praise, corrections and social reactions. It cannot by itself authorize a
-    # return to an older UI-help branch. The current user text must name a control
-    # or contain a real elliptical UI question.
-    waiting_for_answer = bool(_WAITING_FOR_ANSWER_RE.search(str(query or "")))
-    if _is_social_acknowledgement_only(query) or not (
-        _has_current_site_ui_reference(query) or waiting_for_answer
+def _site_pair_message_keys(pair: Any) -> set[str]:
+    """Return stable message identifiers carried by one selected dialogue pair."""
+    if not isinstance(pair, dict):
+        return set()
+    keys = set()
+    for name in (
+        "message_key", "message_id", "user_message_key", "user_message_id",
+        "source_message_key", "source_message_id", "request_message_key",
+        "request_message_id", "assistant_message_key", "assistant_message_id",
+        "source_user_message_id", "source_april_message_id", "id",
     ):
+        value = _text(pair.get(name))
+        if value:
+            keys.add(value)
+    for nested_name in ("user_message", "assistant_message", "user", "assistant"):
+        nested = pair.get(nested_name)
+        if isinstance(nested, dict):
+            for name in ("message_key", "message_id", "id", "key"):
+                value = _text(nested.get(name))
+                if value:
+                    keys.add(value)
+    return keys
+
+
+def resolve_active_site_ui_pair(recent_context: Any) -> Dict[str, Any]:
+    """Resolve an elliptical UI turn against only its latest same-dialog UI exchange."""
+    if not isinstance(recent_context, dict):
         return {}
+
+    rows = recent_context.get("selected_pairs")
+    if not isinstance(rows, list) or not rows:
+        rows = recent_context.get("recent_exchange_window")
+    rows = [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+    # recent_branch_anchor is the State Manager's selected current-dialog route
+    # row. It is more authoritative than generic artifact-recovery evidence, which
+    # may legitimately point to an older, unrelated image/video branch.
+    latest_relation = recent_context.get("latest_answer_relation") if isinstance(recent_context.get("latest_answer_relation"), dict) else {}
+    latest_answer_is_matched = bool(
+        latest_relation.get("matched")
+        and not latest_relation.get("answer_subject_conflict")
+        and not recent_context.get("history_request")
+    )
+    # The State Manager may retain an older artifact-recovery branch beside the
+    # latest reply. When the semantic audit explicitly matches the user's turn to
+    # that latest reply, it must outrank the older branch anchor for pronouns such
+    # as "они/это" and follow-ups such as "покажи на скриншоте".
+    preferred_containers = (
+        ("latest_assistant_anchor", "latest_answer_relation", "recent_branch_anchor", "anchor", "latest_exchange_analysis")
+        if latest_answer_is_matched else
+        ("recent_branch_anchor", "latest_assistant_anchor", "anchor", "latest_answer_relation", "latest_exchange_analysis")
+    )
+    anchor_ids: list[str] = []
+    preferred_pair: dict[str, Any] = {}
+    for container_key in preferred_containers:
+        container = recent_context.get(container_key)
+        if not isinstance(container, dict):
+            continue
+        if container.get("same_dialog") is False:
+            continue
+        if not preferred_pair and (
+            container.get("user") or container.get("user_text") or container.get("source_user_text")
+        ):
+            preferred_pair = container
+        for key in (
+            "message_id", "message_key", "source_message_id", "source_message_key",
+            "anchor_message_id", "anchor_message_key", "latest_message_id",
+            "latest_message_key", "matched_message_id", "matched_message_key",
+        ):
+            value = _text(container.get(key))
+            if value and value not in anchor_ids:
+                anchor_ids.append(value)
+
+    selected_pair: dict[str, Any] | None = None
+    selected_key = ""
+    if anchor_ids:
+        for anchor_id in anchor_ids:
+            match = next((row for row in rows if anchor_id in _site_pair_message_keys(row)), None)
+            if match is not None:
+                selected_pair = match
+                selected_key = anchor_id
+                break
+        # The branch anchor itself is an authenticated compact row from the same
+        # dialog. Use it only when the selected pair list was compacted away.
+        if selected_pair is None and preferred_pair:
+            preferred_ids = _site_pair_message_keys(preferred_pair)
+            if preferred_ids.intersection(set(anchor_ids)):
+                selected_pair = preferred_pair
+                selected_key = next((value for value in anchor_ids if value in preferred_ids), "")
+        if selected_pair is None:
+            return {}
+    else:
+        # Do not walk backwards searching for any historical UI item. A fallback
+        # is allowed only to the final row returned for this current turn.
+        selected_pair = rows[-1] if rows else None
+        if selected_pair:
+            keys = _site_pair_message_keys(selected_pair)
+            selected_key = next(iter(keys), "")
+
+    if not isinstance(selected_pair, dict):
+        return {}
+    user_text = _text(
+        selected_pair.get("source_user_text") or selected_pair.get("user")
+        or selected_pair.get("user_request") or selected_pair.get("user_text")
+    )
+    assistant_text = _text(
+        selected_pair.get("assistant_last_message") or selected_pair.get("source_april_text")
+        or selected_pair.get("assistant_answer") or selected_pair.get("april_answer")
+        or selected_pair.get("april_text") or selected_pair.get("april")
+        or selected_pair.get("assistant_text")
+    )
+    pair_text = " ".join(part for part in (user_text, assistant_text) if part)
+    if not user_text or not (is_site_help_query(user_text) or _site_control_reference_kind(pair_text)):
+        return {}
+    area_ids = _referenced_site_area_ids({"selected_pairs": [selected_pair]})
+    if not area_ids:
+        return {}
+    if not selected_key:
+        selected_key = next(iter(_site_pair_message_keys(selected_pair)), "")
+    return {
+        "pair": selected_pair,
+        "message_key": selected_key,
+        "user_text": user_text[:900],
+        "assistant_text": assistant_text[:1800],
+        "area_ids": area_ids[:5],
+        "source": "same_dialog_current_branch_anchor" if anchor_ids else "latest_selected_pair_only",
+    }
+
+
+def _site_ui_context_query(machine_request: Any) -> str:
+    """Return current wording plus only the selected active UI exchange for lookup."""
+    current = _current_user_query(machine_request)
+    for source in _site_request_intent_layers(machine_request):
+        if not source.get("site_navigation_context_followup"):
+            continue
+        value = _text(source.get("site_navigation_context_search_query"))
+        if value:
+            return value[:1800]
+    return current
+
+
+def apply_active_site_ui_context_to_machine_request(machine_request: Any) -> bool:
+    """Reduce provider-visible history to one verified UI exchange for contextual UI help.
+
+    Durable dialogue/history records are not changed. Only the prompt view is
+    narrowed so an old Voyager/community branch cannot compete with the current
+    profile/tariff/support screen being explained.
+    """
+    intent = machine_request.get("intent") if isinstance(machine_request, dict) else getattr(machine_request, "intent", {})
+    if not isinstance(intent, dict):
+        return False
+    excerpt: dict[str, Any] = {}
+    for source in _site_request_intent_layers(machine_request):
+        if source.get("site_navigation_context_followup"):
+            candidate = source.get("site_navigation_context_excerpt")
+            if isinstance(candidate, dict) and candidate.get("user") and candidate.get("assistant_answer"):
+                excerpt = candidate
+                break
+    if not excerpt:
+        return False
+
+    pair = {
+        "message_id": _text(excerpt.get("message_key"))[:120],
+        "source_message_id": _text(excerpt.get("message_key"))[:120],
+        "user": _text(excerpt.get("user"))[:900],
+        "user_text": _text(excerpt.get("user"))[:900],
+        "assistant_last_message": _text(excerpt.get("assistant_answer"))[:1800],
+        "april": _text(excerpt.get("assistant_answer"))[:440],
+        "same_dialog": True,
+        "context_source": "active_site_ui_exchange",
+    }
+    if not pair["user"] or not pair["assistant_last_message"]:
+        return False
+
+    memory = machine_request.get("memory") if isinstance(machine_request, dict) else getattr(machine_request, "memory", None)
+    # Keep only the active UI exchange in the provider-visible memory view.
+    # Other turns remain in durable storage and can be retrieved in a later turn.
+    if isinstance(memory, dict):
+        memory.update({
+            "selected_pairs": [pair],
+            "selected_section": {},
+            "topic_index": [],
+            "history_topics": [],
+            "topic_context": {},
+            "topic_context_expansion": {},
+            "active_branch": {},
+            "active_work_branch": {},
+            "active_topic": "April interface · current visible control",
+            "hot_work_followup": False,
+            "recent_exchange_window": [pair],
+            "recent_branch_anchor": dict(pair),
+            "latest_assistant_anchor": dict(pair),
+            "anchor": dict(pair),
+            "continuation_context": [pair],
+            "dialogue_anchor": dict(pair),
+            "dialogue_retrieval_plan": {
+                "version": "active_site_ui_context_v1", "mode": "ACTIVE_UI_EXCHANGE_ONLY",
+                "search_scope": "CURRENT_DIALOGUE", "operation": "EXPLAIN_USER_VISIBLE_UI_CONTROL",
+                "selected_pair_count": 1, "selected_message_ids": [pair["message_id"]],
+                "read_only": True, "external_actions_allowed": False,
+                "artifact_mutations_allowed": False, "avoid_cross_topic_injection": True,
+                "do_not_invent_missing_history": True,
+            },
+            "dialogue_transition_analysis": {
+                "classification": "CONTEXTUAL_UI_FOLLOWUP", "response_strategy": "DIRECT_USER_VISIBLE_UI_GUIDANCE",
+                "confidence": 1.0,
+                "continuation_summary": "The current question refers to the immediately preceding April UI guidance.",
+                "previous_exchange": {
+                    "message_id": pair["message_id"], "same_dialog": True,
+                    "user_request": pair["user"], "april_answer_excerpt": pair["assistant_last_message"],
+                },
+                "current_request": {"references_previous_answer": True, "explicit_topic_switch": False},
+                "alignment": {"matched_previous_answer": True, "subject_overlap": 1.0},
+            },
+            "latest_answer_relation": {"matched": True, "message_id": pair["message_id"], "answer_subject_conflict": False},
+            "retrieval_profile": {
+                "primary_intent": "TOPIC_CONTINUATION",
+                "direction": "RESUME_OR_RETRIEVE_ACTIVE_TOPIC",
+                "topic_reference": "CURRENT_APRIL_UI_CONTROL",
+                "selection_method": "active_site_ui_exchange_only",
+                "selected_message_ids": [pair["message_id"]],
+            },
+            "candidate_pairs": [],
+            "candidates": [],
+            "history_search_results": [],
+            "history_request": False,
+            "history_selection_method": "active_site_ui_exchange_only",
+            "contextual_history_match": False,
+            "selected_source_artifact": {},
+            "time_window": {},
+            "site_ui_context_only": True,
+            "site_ui_context_anchor_message_key": pair["message_id"],
+        })
+
+    # Provider reads Interpretation.dialogue.continuation_context before its
+    # memory fallback. Sanitize that higher-priority envelope too; otherwise an
+    # older recovered image/graph branch could re-enter the prompt after memory
+    # has been narrowed correctly. The persisted history remains untouched.
+    dialogue = intent.get("dialogue") if isinstance(intent.get("dialogue"), dict) else None
+    if isinstance(dialogue, dict):
+        continuation = dialogue.get("continuation_context")
+        if not isinstance(continuation, dict):
+            continuation = {}
+            dialogue["continuation_context"] = continuation
+        continuation.update({
+            "selected_pairs": [pair],
+            "selected_section": {},
+            "topic_index": [],
+            "history_topics": [],
+            "recent_exchange_window": [pair],
+            "recent_branch_anchor": dict(pair),
+            "latest_assistant_anchor": dict(pair),
+            "anchor": dict(pair),
+            "active_topic": "April interface · current visible control",
+            "history_request": False,
+            "clarification_resolution": {},
+            "contextual_history_match": False,
+            "selection_method": "active_site_ui_exchange_only",
+            "site_ui_context_only": True,
+        })
+        dialogue.update({
+            "relation": "CONTINUE",
+            "selected_pairs": [pair],
+            "selected_section": {},
+            "topic_index": [],
+            "history_topics": [],
+            "topic_context": {},
+            "topic_context_expansion": {},
+            "active_branch": {},
+            "active_work_branch": {},
+            "active_topic": "April interface · current visible control",
+            "recent_exchange_window": [pair],
+            "recent_branch_anchor": dict(pair),
+            "latest_assistant_anchor": dict(pair),
+            "anchor": dict(pair),
+            "latest_answer_relation": {
+                "matched": True, "message_id": pair["message_id"],
+                "answer_subject_conflict": False, "answer_subject_overlap": 1.0, "answer_overlap": 1.0,
+            },
+            "latest_exchange_analysis": {
+                "matched": True, "message_id": pair["message_id"],
+                "relation": "CONTINUE", "reason": "active_site_ui_exchange_only",
+                "artifact_history_reactivation": False,
+            },
+            "history_request": False,
+            "contextual_history_match": False,
+        })
+
+    # The provider also receives the audit/transition structures. Replace only
+    # their history-selection claims, not the user's literal current request.
+    for source in _site_request_intent_layers(machine_request):
+        request_structure = source.get("request_structure")
+        if isinstance(request_structure, dict):
+            request_structure["site_ui_context_only"] = True
+            request_structure["dialogue_retrieval_plan"] = {
+                "version": "active_site_ui_context_v1",
+                "mode": "ACTIVE_UI_EXCHANGE_ONLY",
+                "search_scope": "CURRENT_DIALOGUE",
+                "operation": "EXPLAIN_USER_VISIBLE_UI_CONTROL",
+                "selected_pair_count": 1,
+                "selected_message_ids": [pair["message_id"]],
+                "read_only": True,
+                "external_actions_allowed": False,
+                "artifact_mutations_allowed": False,
+                "avoid_cross_topic_injection": True,
+                "do_not_invent_missing_history": True,
+                "history_search_requested": False,
+            }
+            request_structure["dialogue_transition_analysis"] = {
+                "classification": "CONTEXTUAL_UI_FOLLOWUP",
+                "response_strategy": "DIRECT_USER_VISIBLE_UI_GUIDANCE",
+                "confidence": 1.0,
+                "continuation_summary": "The current question refers to the immediately preceding April UI guidance.",
+                "previous_exchange": {
+                    "message_id": pair["message_id"],
+                    "same_dialog": True,
+                    "user_request": pair["user"],
+                    "april_answer_excerpt": pair["assistant_last_message"],
+                },
+                "current_request": {"references_previous_answer": True, "explicit_topic_switch": False},
+                "alignment": {"matched_previous_answer": True, "subject_overlap": 1.0},
+                "response_rules": {"begin_with_brief_context_summary": True, "do_not_repeat_completed_sections": True},
+            }
+            audit = request_structure.get("premium_request_audit")
+            if isinstance(audit, dict):
+                audit.update({
+                    "dialogue_relation": "CONTINUE",
+                    "latest_answer_match": True,
+                    "latest_answer_message_id": pair["message_id"],
+                    "selected_history_pair_count": 1,
+                    "history_search_requested": False,
+                    "transition_classification": "CONTEXTUAL_UI_FOLLOWUP",
+                    "response_strategy": "DIRECT_USER_VISIBLE_UI_GUIDANCE",
+                })
+
+    routing = machine_request.get("routing") if isinstance(machine_request, dict) else getattr(machine_request, "routing", None)
+    if isinstance(routing, dict):
+        plan = routing.get("provider_context_plan")
+        if not isinstance(plan, dict):
+            plan = {}
+            routing["provider_context_plan"] = plan
+        plan.update({
+            "selected_dialogue_chain": [pair],
+            "selected_section": {},
+            "topic_index": [],
+            "history_topics": [],
+            "active_branch": {},
+            "active_work_branch": {},
+            "hot_work_followup": False,
+            "recent_exchange_window": [pair],
+            "recent_branch_anchor": dict(pair),
+            "latest_assistant_anchor": dict(pair),
+            "anchor": dict(pair),
+            "continuation_context": [pair],
+            "dialogue_anchor": dict(pair),
+            "dialogue_retrieval_plan": {"strategy": "ACTIVE_UI_EXCHANGE_ONLY", "selected_message_keys": [pair["message_id"]]},
+            "dialogue_transition_analysis": {"classification": "CONTEXTUAL_UI_FOLLOWUP", "relation": "CONTINUE"},
+            "latest_answer_relation": {"matched": True, "message_id": pair["message_id"], "answer_subject_conflict": False},
+            "candidate_pairs": [],
+            "candidates": [],
+            "site_ui_context_only": True,
+            "site_ui_context_anchor_message_key": pair["message_id"],
+        })
+        plan["history_request"] = False
+        plan["requested_topic_count"] = 0
+        plan["known_topic_count"] = 0
+        plan["topic_table_markdown"] = ""
+        plan["clarification_needed"] = False
+        routing["dialogue_retrieval_plan"] = dict(plan["dialogue_retrieval_plan"])
+        routing["dialogue_transition_analysis"] = dict(plan["dialogue_transition_analysis"])
+        routing["site_ui_context_anchor_applied"] = True
+    return True
+
+
+def _active_site_ui_followup(interpretation: Any, query: str, recent_context: Any) -> Dict[str, Any]:
+    """Resolve a short UI follow-up only against the exact latest linked UI pair."""
+    if not isinstance(interpretation, dict) or not isinstance(recent_context, dict):
+        return {}
+    if _is_social_acknowledgement_only(query):
+        return {}
+    if not (_has_current_site_ui_reference(query) or _WAITING_FOR_ANSWER_RE.search(str(query or ""))):
+        return {}
+
     semantics = _interpretation_semantic_features(interpretation)
     features = semantics.get("features") if isinstance(semantics.get("features"), dict) else {}
     if not features and isinstance(semantics.get("intent_features"), dict):
         features = semantics.get("intent_features")
     dialogue = interpretation.get("dialogue") if isinstance(interpretation.get("dialogue"), dict) else {}
     interaction = dialogue.get("interaction_profile") if isinstance(dialogue.get("interaction_profile"), dict) else {}
-    if semantics.get("explicit_topic_switch") or features.get("explicit_topic_switch") or semantics.get("history_request"):
+    if (
+        semantics.get("explicit_topic_switch") or features.get("explicit_topic_switch")
+        or semantics.get("history_request")
+        or recent_context.get("semantic_subject_switch")
+        or recent_context.get("unrelated_active_work_topic")
+        or recent_context.get("new_work_root_request")
+    ):
         return {}
 
-    control_kind = _site_control_reference_kind(query)
-    context_question = bool(
+    screenshot_followup = bool(re.search(
+        r"(?:скриншот\w*|скрин\w*|снимок\s+экрана|screenshot\w*|screen\s*capture)",
+        str(query or ""), re.I,
+    ) and re.search(r"(?:покаж\w*|показ\w*|укаж\w*|show|point\s+out)", str(query or ""), re.I))
+    contextual_question = bool(
         features.get("context_dependent_question")
         or features.get("previous_assistant_output_reference")
         or features.get("strong_anaphoric_reference")
         or interaction.get("previous_answer_reference")
-        or control_kind
-        or waiting_for_answer
+        or _site_control_reference_kind(query)
+        or _WAITING_FOR_ANSWER_RE.search(str(query or ""))
     )
-    if not context_question:
+    if not contextual_question:
         return {}
 
-    selected_pairs = recent_context.get("selected_pairs") if isinstance(recent_context.get("selected_pairs"), list) else []
-    candidates = []
-    for pair in selected_pairs[:5]:
-        if not isinstance(pair, dict):
-            continue
-        user_text = _text(pair.get("user") or pair.get("source_user_text"))
-        assistant_text = _text(
-            pair.get("assistant_last_message") or pair.get("source_april_text") or
-            pair.get("assistant_answer") or pair.get("april")
-        )
-        if not user_text:
-            continue
-        pair_text = " ".join((user_text, assistant_text))
-        # Require a previous positively identified April UI-help turn. Do not use
-        # unrelated history just because it contains the word "button".
-        pair_control = _site_control_reference_kind(pair_text)
-        prior_is_site_help = is_site_help_query(user_text) or bool(pair_control)
-        if not prior_is_site_help:
-            continue
-        area_ids = _referenced_site_area_ids({"selected_pairs": [pair]})
-        if pair_control == "assistant_response_share":
-            area_ids = list(dict.fromkeys(["response-feedback", "chat", "space", *area_ids]))
-        elif pair_control in {"response_feedback_thanks", "response_feedback_report"}:
-            area_ids = list(dict.fromkeys(["response-feedback", "chat", *area_ids]))
-        if not area_ids:
-            continue
-        candidates.append((user_text, assistant_text, pair_text, area_ids))
-    if not candidates:
+    anchor = resolve_active_site_ui_pair(recent_context)
+    if not anchor:
         return {}
+    prior_user = anchor["user_text"]
+    prior_answer = anchor["assistant_text"]
+    prior_areas = list(anchor.get("area_ids") or [])
+    combined = " ".join((query, prior_user, prior_answer)).strip()
+    low_combined = combined.lower().replace("ё", "е")
 
-    # Current control wording determines the exact action. For a follow-up that
-    # only says "what does it do?", fall back to a unique control described in
-    # the active pair's answer, not to every item on that page.
-    resolved_ids: List[str] = []
-    resolved_targets: List[str] = []
-    # Always initialise the semantic match. When a specific control kind is
-    # selected above (share/feedback), the old code skipped this assignment but
-    # still read matched.get("area_ids") below, raising UnboundLocalError.
-    matched: Dict[str, Any] = {}
-    if control_kind == "assistant_response_share":
-        resolved_ids = ["assistant_response_share"]
-        resolved_targets = ["response.share_to_community"]
-    elif control_kind in {"response_feedback_thanks", "response_feedback_report"}:
-        resolved_ids = ["response_feedback"]
-        resolved_targets = ["response.feedback"]
+    resolved_ids: list[str] = []
+    resolved_targets: list[str] = []
+    area_ids = prior_areas[:]
+
+    # A payment follow-up such as "how are they shown?" refers to the packages
+    # just explained, not to whichever older page happens to be in history.
+    plan_anchor = bool(
+        _is_april_premium_navigation_query(prior_user)
+        or re.search(r"(?:current\s+plan|пакет\w*|тариф\w*|покупк\w*.{0,45}(?:premium|премиум)|(?:premium|премиум).{0,45}(?:оплат\w*|куп\w*|пакет\w*))", low_combined, re.I | re.S)
+    )
+    if plan_anchor and set(prior_areas).intersection({"settings", "plans"}):
+        area_ids = ["settings", "plans"]
+        resolved_ids = ["settings_plan_payment", "settings_premium_packages"]
+        resolved_targets = ["plans.payment", "settings.payment_packages"]
+    elif set(prior_areas).intersection({"space"}) and re.search(r"(?:друз\w*|friends|friend\s+requests|add\s+friend)", low_combined, re.I):
+        area_ids = ["space"]
+        resolved_ids = ["community_friend_manage"]
+        resolved_targets = ["community.friends"]
     else:
-        active_text = " ".join(item[2] for item in candidates[:2])
-        prior_control = _site_control_reference_kind(active_text)
-        if prior_control == "assistant_response_share":
-            resolved_ids = ["assistant_response_share"]
-            resolved_targets = ["response.share_to_community"]
-        elif prior_control in {"response_feedback_thanks", "response_feedback_report"}:
-            resolved_ids = ["response_feedback"]
-            resolved_targets = ["response.feedback"]
-
-    if not resolved_ids:
-        # Generic contextual questions are accepted only when the selected active
-        # answer contains a single concrete site-control target and the current
-        # turn is an explicit anaphoric continuation.
+        # Resolve any remaining control from the active pair only. Generic words
+        # like "show" or "screenshot" cannot pull unrelated graph/chat controls.
         semantic = {
             "domain": "april_ui", "action": "EXPLAIN_UI_ROUTE",
-            "user_goal": " ".join((query, candidates[0][2])),
+            "user_goal": combined,
         }
-        matched = _site_semantic_function_targets(query, semantic, candidates[0][3])
-        resolved_ids = list(matched.get("function_ids") or [])
-        resolved_targets = list(matched.get("semantic_targets") or [])
-    if not resolved_ids:
-        return {}
+        matched = _site_semantic_function_targets(combined, semantic, area_ids)
+        catalog = APRIL_UI_FUNCTION_CATALOG.get("functions", [])
+        allowed_functions = {
+            _text(item.get("id")) for item in catalog
+            if isinstance(item, dict)
+            and set(item.get("areas") or []).intersection(area_ids)
+        }
+        resolved_ids = [value for value in (matched.get("function_ids") or []) if value in allowed_functions][:4]
+        resolved_targets = list(matched.get("semantic_targets") or [])[:4]
+        matched_areas = [value for value in (matched.get("area_ids") or []) if value in area_ids]
+        if matched_areas:
+            area_ids = matched_areas
 
-    prior_user, prior_answer, _pair_text, prior_areas = candidates[0]
-    # Preserve the actual control family selected from the previous active April
-    # UI exchange (plans, profile, Community, attachment picker, etc.). The prior
-    # implementation accidentally labelled every contextual follow-up as feedback.
-    area_ids = list(matched.get("area_ids") or prior_areas or ["chat"])
-    relation = _text(recent_context.get("relation") or dialogue.get("relation")).upper()
+    if not area_ids:
+        return {}
     return {
-        "relation": relation,
+        "relation": _text(recent_context.get("relation") or dialogue.get("relation")).upper(),
         "area_ids": area_ids[:4],
         "function_ids": resolved_ids[:4],
         "semantic_targets": resolved_targets[:4],
         "prior_user_request": prior_user[:360],
-        "prior_answer_excerpt": prior_answer[:900],
-        "source": "active_site_help_pair_semantic_control_match",
+        "prior_answer_excerpt": prior_answer[:1200],
+        "anchor_message_key": _text(anchor.get("message_key"))[:120],
+        "context_search_query": combined[:1800],
+        "source": anchor.get("source") or "active_site_help_pair",
     }
 
 def _referenced_site_area_ids(context: Any) -> List[str]:
@@ -6561,12 +6917,12 @@ def _site_navigation_visual_brief(query: str, referenced_area_ids: Any = None) -
         "visual_kind": "SOURCE_GROUNDED_APRIL_INTERFACE_MAP",
         "not_a_screenshot": True,
         "source": "Verified April page structure, UI controls and sanitized internal visual references",
-        "purpose": "Give the assistant a truthful map of what the user actually sees: page layout, visible labels, control locations and resulting states. Interpretation decides whether this becomes text, a close illustrative screen or a diagram.",
+        "purpose": "Give the assistant a truthful map of what the user actually sees: page layout, visible labels, control locations and resulting states. A screenshot means a real captured screen; do not synthesize one.",
         "selected_area_ids": ids[:8],
         "verified_routes": route_rows,
         "verified_controls": controls,
         "visual_rules": [
-            "If Interpretation selects image, reconstruct the visible mobile page using the actual internal visual reference, card order, exact labels, relative proportions and colors; label it as an illustrative reconstruction.",
+            "A real-screenshot request is never permission to generate an image. Only an explicit request for an illustrative mockup may generate one; otherwise provide confirmed text or a diagram explicitly selected by Interpretation.",
             "If Interpretation selects diagram, show either the real page/card/control structure or the navigation path, depending on the user's intended action.",
             "Use only exact visible labels, relative positions, verified paths and actions from the interface atlas.",
             "Internal reference images are never answer attachments and are never treated as the user's live account screen.",
@@ -6685,6 +7041,80 @@ def _site_contract_target_ids(contracts: Any) -> List[str]:
 def _has_site_ui_action_contract(source: Any) -> bool:
     return bool(_site_ui_action_contracts(source))
 
+
+def _filter_site_ui_search_to_active_branch(
+    result: Any, area_ids: Any, function_ids: Any = None
+) -> Dict[str, Any]:
+    """Keep only screen/control matches belonging to the active UI branch."""
+    if not isinstance(result, dict):
+        return {}
+    areas = {str(value) for value in (area_ids or []) if str(value)}
+    functions = {str(value) for value in (function_ids or []) if str(value)}
+    allowed_routes = {
+        "settings": {"/settings"}, "plans": {"/settings"},
+        "space": {"/space"}, "history": {"/history"},
+        "support": {"/insights?room=support"}, "guide": {"/aprill"},
+        "help-center": {"/aprill"}, "how-to-use": {"/aprill"},
+        "chat": {"/"}, "attachments": {"/"},
+        "deletion": {"/account-deletion"},
+        "privacy": {"/privacy-policy"}, "terms": {"/terms-of-service"},
+    }
+    area_routes = set().union(*(allowed_routes.get(value, set()) for value in areas)) if areas else set()
+    function_screens = {
+        "settings_plan_payment": {"profile_plan"},
+        "settings_premium_packages": {"profile_plan"},
+        "settings_video_wallet": {"profile_video_wallet"},
+        "community_friend_manage": {"community_feed"},
+        "community_search_members": {"community_feed"},
+        "history_resume": {"history_list"},
+        "support_send_ticket": {"support_room"},
+        "help_article_navigation": {"help_information"},
+        "account_delete": {"account_deletion"},
+        "settings_language": {"settings_profile"},
+        "settings_display_name": {"settings_profile"},
+        "settings_copy_ids": {"settings_profile"},
+    }
+    allowed_screens = set().union(*(function_screens.get(value, set()) for value in functions)) if functions else set()
+    out = dict(result)
+    screens = result.get("screen_matches") if isinstance(result.get("screen_matches"), list) else []
+    controls = result.get("control_matches") if isinstance(result.get("control_matches"), list) else []
+    if allowed_screens:
+        out["screen_matches"] = [row for row in screens if isinstance(row, dict) and _text(row.get("id")) in allowed_screens]
+    elif area_routes:
+        out["screen_matches"] = [row for row in screens if isinstance(row, dict) and _text(row.get("route")) in area_routes]
+    else:
+        out["screen_matches"] = []
+    if functions:
+        filtered_controls = [
+            row for row in controls
+            if isinstance(row, dict) and _text(row.get("id") or row.get("function_id")) in functions
+        ]
+        # Lexical UI search may miss the exact function after the active branch
+        # has already resolved it. Rehydrate only those exact catalogue entries;
+        # never substitute a nearby control such as a graph or video-wallet card.
+        catalog_rows = APRIL_UI_FUNCTION_CATALOG.get("functions", [])
+        known = {_text(row.get("id") or row.get("function_id")) for row in filtered_controls if isinstance(row, dict)}
+        for row in catalog_rows if isinstance(catalog_rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            function_id = _text(row.get("id"))
+            if function_id not in functions or function_id in known:
+                continue
+            if areas and not set(row.get("areas") or []).intersection(areas):
+                continue
+            filtered_controls.append(dict(row))
+            known.add(function_id)
+        out["control_matches"] = filtered_controls
+        out["candidate_function_ids"] = sorted(functions.intersection(known))
+    else:
+        out["control_matches"] = []
+        out["candidate_function_ids"] = []
+    out["matched_area_ids"] = sorted(areas)
+    out["focused_intent"] = "active_branch_control_lookup"
+    out["branch_filtered"] = True
+    return out
+
+
 def prepare_site_help_interpretation(
     interpretation: Dict[str, Any], query: str, question_sequence: Any = None, recent_context: Any = None
 ) -> bool:
@@ -6706,6 +7136,34 @@ def prepare_site_help_interpretation(
             "confidence": 1.0, "source": "it_room_local_ui_search",
         }
     semantic_function_resolution = _site_semantic_function_targets(query, semantic_nav, referent_ids)
+    contextual_ui_followup = _active_site_ui_followup(interpretation, query, recent_context)
+    # Explicit visual requests about a named visible April screen are UI help too.
+    # A request for an actual screenshot is still blocked from synthetic generation
+    # below; only an explicit illustrative-mockup request may use image generation.
+    explicit_mockup_requested = bool(re.search(
+        r"(?:макет\w*|иллюстративн\w*\s+реконструкц\w*|создай\w*.{0,45}пример\s+экрана|illustrative\s+mockup|ui\s+mockup)",
+        str(query or ""), re.I | re.S,
+    ))
+    explicit_raster_request = bool(_SITE_EXPLICIT_RASTER_REQUEST_RE.search(str(query or "")))
+    # For an elliptical screen follow-up ("как они отображаются, покажи на скриншоте"),
+    # the exact linked exchange outranks generic action contracts such as rendered_graph_controls.
+    # A fresh explicit screen/page/control in the current request still takes precedence.
+    contextual_branch_first = bool(contextual_ui_followup and not _has_site_ui_target(query))
+    if contextual_branch_first:
+        referent_ids = list(contextual_ui_followup.get("area_ids") or [])
+        action_contracts = []
+        semantic_nav = {
+            "domain": "april_ui", "action": "EXPLAIN_UI_ROUTE",
+            "user_goal": _text(contextual_ui_followup.get("context_search_query"))[:1800],
+            "target": (contextual_ui_followup.get("semantic_targets") or [""])[0],
+            "source": "same_dialog_active_ui_exchange",
+            "confidence": 1.0,
+        }
+        semantic_function_resolution = {
+            "function_ids": list(contextual_ui_followup.get("function_ids") or []),
+            "semantic_targets": list(contextual_ui_followup.get("semantic_targets") or []),
+            "area_ids": list(contextual_ui_followup.get("area_ids") or []),
+        }
     # Do not turn conversational gratitude (including "спасибо за загадки") into
     # a tutorial for a button that happened to be discussed earlier in the chat.
     # A positively validated current-turn April-UI action contract still wins.
@@ -6736,16 +7194,15 @@ def prepare_site_help_interpretation(
     # returns function ids after validating domain=april_ui and an allowed
     # navigation action, so this is not a raw phrase trigger.
     direct_match = bool(action_contracts) or bool(semantic_function_resolution.get("function_ids")) or is_site_help_query(query)
+    direct_match = direct_match or bool(_has_site_ui_target(query) and (explicit_mockup_requested or explicit_raster_request))
     if semantic_function_resolution.get("area_ids") and not referent_ids and (not _site_full_interface_overview_requested(query)):
         # Broad all-controls requests must remain a complete inventory. Semantic
         # area scores are helpful for a focused question, but must not be promoted
         # to explicit referents that truncate the whole-site route map.
         referent_ids = list(semantic_function_resolution.get("area_ids") or [])
-    if not direct_match and not removed_negative_clause:
-        contextual_ui_followup = _active_site_ui_followup(interpretation, query, recent_context)
-        if contextual_ui_followup:
-            referent_ids = list(contextual_ui_followup.get("area_ids") or [])
-            direct_match = bool(referent_ids)
+    if not direct_match and not removed_negative_clause and contextual_ui_followup:
+        referent_ids = list(contextual_ui_followup.get("area_ids") or [])
+        direct_match = bool(referent_ids)
     if not direct_match and not removed_negative_clause and _ELLIPTICAL_SITE_FOLLOWUP_RE.search(str(query or "")):
         relation = _text(recent_context.get("relation")).upper() if isinstance(recent_context, dict) else ""
         if relation in {"CONTINUE", "FOLLOWUP", "CONTINUATION"}:
@@ -6763,7 +7220,10 @@ def prepare_site_help_interpretation(
     navigation_visual_request = _site_should_render_diagram(query, outputs)
     # Prior dialogue may resolve the target/control, but must never authorize a
     # renderer that the current Interpretation plan did not request.
-    explicit_raster_requested = bool(_SITE_EXPLICIT_RASTER_REQUEST_RE.search(str(query or "")))
+    explicit_raster_requested = bool(
+        explicit_raster_request
+        or (contextual_ui_followup and re.search(r"(?:скриншот\w*|скрин\w*|снимок\s+экрана|screenshot\w*)", str(query or ""), re.I))
+    )
     visual = interpretation.get("visual")
     if not isinstance(visual, dict):
         visual = {}
@@ -6786,7 +7246,12 @@ def prepare_site_help_interpretation(
         # Persist the normalized April-UI intent so short follow-ups such as
         # "не понимаю, что и куда пройти" can resume this exact control family.
         intent["site_navigation_semantics"] = dict(semantic_nav)
-    intent["site_navigation_search_result"] = search_april_ui(query, limit=3)
+    _site_search_query = _text((contextual_ui_followup or {}).get("context_search_query") or query)
+    _site_search_result = search_april_ui(_site_search_query, limit=5)
+    intent["site_navigation_search_result"] = _filter_site_ui_search_to_active_branch(
+        _site_search_result, referent_ids,
+        (contextual_ui_followup or {}).get("function_ids") or intent.get("site_navigation_target_functions") or [],
+    ) if contextual_ui_followup else _site_search_result
     intent["site_navigation_contracts"] = action_contracts[:8]
     intent["site_navigation_target_ids"] = list(referent_ids)
     if semantic_function_resolution.get("function_ids"):
@@ -6797,13 +7262,51 @@ def prepare_site_help_interpretation(
         intent["site_navigation_target_functions"] = list(contextual_ui_followup.get("function_ids") or [])
         intent["site_navigation_semantic_targets"] = list(contextual_ui_followup.get("semantic_targets") or [])
         intent["site_navigation_context_source"] = "selected_active_dialogue_branch"
+        intent["site_navigation_context_anchor_message_key"] = _text(contextual_ui_followup.get("anchor_message_key"))[:120]
+        intent["site_navigation_context_excerpt"] = {
+            "message_key": _text(contextual_ui_followup.get("anchor_message_key"))[:120],
+            "user": _text(contextual_ui_followup.get("prior_user_request"))[:900],
+            "assistant_answer": _text(contextual_ui_followup.get("prior_answer_excerpt"))[:1800],
+        }
+        intent["site_navigation_context_search_query"] = _text(contextual_ui_followup.get("context_search_query"))[:1800]
     intent["adaptive_visual_policy"] = False
-    if explicit_raster_requested and not source_image_edit:
+    if explicit_raster_requested and not source_image_edit and not explicit_mockup_requested:
+        # A request for a screenshot means a real captured screen, not permission
+        # to fabricate a raster mockup. The private evidence is for reading only.
         intent["real_screenshot_unavailable"] = True
+        intent["image_generation_blocked"] = True
+        intent["image_output_permission"] = False
+        intent["wants_image"] = False
+        intent["ui_visual_reconstruction_request"] = False
+        intent["ui_visualization_mode"] = "text_only"
+        intent["requested_outputs"] = [
+            _text(value).lower() for value in outputs
+            if _text(value).lower() not in {"image", "photo", "picture", "gallery"}
+        ] or ["text"]
+        if _text(intent.get("task")).lower() in {"generate_image", "image_generation", "create_image"}:
+            intent["task"] = "answer_request"
+        intent["image_operation"] = "none"
+        intent["explicit_generation_request"] = False
+        for sequence_owner in (interpretation, interpretation.get("request_structure") if isinstance(interpretation.get("request_structure"), dict) else {}):
+            sequence = sequence_owner.get("question_sequence") if isinstance(sequence_owner, dict) else None
+            if isinstance(sequence, list):
+                for step in sequence:
+                    if not isinstance(step, dict):
+                        continue
+                    step_outputs = step.get("output_types")
+                    if isinstance(step_outputs, list):
+                        step["output_types"] = [value for value in step_outputs if _text(value).lower() not in {"image", "photo", "picture", "gallery"}] or ["text"]
+                    if _text(step.get("task")).lower() in {"generate_image", "image_generation", "create_image"}:
+                        step["task"] = "answer_request"
+        visual["generation_required"] = False
+        visual["wants_image"] = False
+        visual["image_generation_blocked"] = True
+        visual["ui_visualization_mode"] = "text_only"
+        visual.pop("premium_ui_visual_reconstruction", None)
         intent["real_screenshot_policy"] = (
-            "The service has source code and a verified route/control catalog, but no captured image of the user's current browser screen. "
-            "Return a clearly labelled source-derived SVG map, explain that it is a scheme rather than a screenshot, "
-            "and ask the user to attach the actual screenshot for pixel-level annotation. Never call the raster image generator for this purpose."
+            "Do not generate or describe an invented screenshot. Use only confirmed visible labels and routes in text; "
+            "a real screen can be annotated only when the user attaches that screenshot or an authorized exact capture is available. "
+            "State this limitation plainly and invite the user to attach the screen if pixel-level marking is required."
         )
     caps = interpretation.get("routing_capabilities")
     caps = list(caps) if isinstance(caps, (list, tuple, set)) else []
@@ -6846,6 +7349,8 @@ def prepare_site_help_interpretation(
             structure["site_navigation_context_followup"] = True
             structure["site_navigation_target_functions"] = list(contextual_ui_followup.get("function_ids") or [])
             structure["site_navigation_semantic_targets"] = list(contextual_ui_followup.get("semantic_targets") or [])
+            structure["site_navigation_context_anchor_message_key"] = _text(contextual_ui_followup.get("anchor_message_key"))[:120]
+            structure["site_navigation_context_excerpt"] = dict(intent.get("site_navigation_context_excerpt") or {})
     return True
 
 
@@ -6879,9 +7384,9 @@ def _current_user_query(machine_request: Any) -> str:
     return ""
 
 
-def _select_site_map_excerpt(machine_request: Any) -> Dict[str, Any]:
+def _select_site_map_excerpt(machine_request: Any, query_override: str = "") -> Dict[str, Any]:
     """Return only routes relevant to the positive, current UI-help request."""
-    effective_query, _removed_negative_clause = _effective_site_help_query(_current_user_query(machine_request))
+    effective_query, _removed_negative_clause = _effective_site_help_query(query_override or _current_user_query(machine_request))
     query = effective_query.lower().replace("ё", "е")
     selected_ids: list[str] = []
     focused_function_ids: List[str] = []
@@ -9170,10 +9675,21 @@ def get_context(machine_request: MachineRequest | Dict[str, Any] | None = None) 
             "и следующий экран после действия. Внутренние программные компоненты "
             "не являются страницами или кнопками сайта."
         )
-        context["site_navigation_map"] = _select_site_map_excerpt(machine_request)
+        evidence_query = _site_ui_context_query(machine_request)
+        context["site_ui_context_query"] = evidence_query[:1800]
+        context["site_navigation_map"] = _select_site_map_excerpt(machine_request, query_override=evidence_query)
         context["site_function_catalog"] = _select_ui_function_catalog(machine_request, context["site_navigation_map"])
-        effective_query, _removed_negative_clause = _effective_site_help_query(_current_user_query(machine_request))
+        effective_query, _removed_negative_clause = _effective_site_help_query(evidence_query)
         context["site_ui_search"] = search_april_ui(effective_query, limit=5)
+        _active_functions = []
+        _active_areas = []
+        for _intent_layer in _site_request_intent_layers(machine_request):
+            if _intent_layer.get("site_navigation_context_followup"):
+                _active_functions = list(_intent_layer.get("site_navigation_target_functions") or [])
+                _active_areas = list(_intent_layer.get("site_navigation_target_ids") or _intent_layer.get("site_navigation_referent") or [])
+                break
+        if _active_areas:
+            context["site_ui_search"] = _filter_site_ui_search_to_active_branch(context["site_ui_search"], _active_areas, _active_functions)
         context["site_ui_screenshot_evidence"] = []
         for _screen_evidence in context["site_ui_search"].get("screen_matches", []):
             if not isinstance(_screen_evidence, dict):
@@ -9187,8 +9703,45 @@ def get_context(machine_request: MachineRequest | Dict[str, Any] | None = None) 
             )
             context["site_ui_screenshot_evidence"].append(_private_screen_evidence)
         context["site_ui_visual_evidence"] = select_april_ui_visual_evidence(effective_query, plan=_april_request_plan(machine_request), limit=8)
+        _function_screen_map = {
+            "settings_plan_payment": {"profile_plan"}, "settings_premium_packages": {"profile_plan"},
+            "settings_video_wallet": {"profile_video_wallet"}, "community_friend_manage": {"community_feed"},
+            "community_search_members": {"community_feed"}, "history_resume": {"history_list"},
+            "support_send_ticket": {"support_room"}, "help_article_navigation": {"help_information"},
+            "account_delete": {"account_deletion"},
+        }
+        _function_guide_screen_map = {
+            "settings_plan_payment": {"settings_profile"}, "settings_premium_packages": {"settings_profile"},
+            "settings_video_wallet": {"settings_profile"}, "settings_language": {"settings_profile"},
+            "settings_display_name": {"settings_profile"}, "settings_copy_ids": {"settings_profile"},
+            "community_friend_manage": {"community_feed"}, "community_search_members": {"community_feed"},
+            "history_resume": {"history_list"}, "support_send_ticket": {"support_room"},
+            "help_article_navigation": {"help_information"}, "account_delete": {"account_deletion"},
+        }
+        _active_screen_ids = set().union(*(_function_screen_map.get(str(value), set()) for value in _active_functions)) if _active_functions else set()
+        _active_guide_screen_ids = set().union(*(_function_guide_screen_map.get(str(value), set()) for value in _active_functions)) if _active_functions else set()
+        # Keep the selected function catalogue itself narrow; do not expose other
+        # controls merely because they share the same /settings page.
+        if _active_functions and isinstance(context.get("site_function_catalog"), dict):
+            _fc = dict(context["site_function_catalog"])
+            _fc["functions"] = [row for row in (_fc.get("functions") or []) if isinstance(row, dict) and _text(row.get("id")) in set(_active_functions)]
+            context["site_function_catalog"] = _fc
+        if _active_screen_ids and isinstance(context["site_ui_visual_evidence"], dict):
+            _ve = dict(context["site_ui_visual_evidence"])
+            _ve["screens"] = [row for row in (_ve.get("screens") or []) if isinstance(row, dict) and _text(row.get("id")) in _active_screen_ids]
+            context["site_ui_visual_evidence"] = _ve
         context["site_ui_screen_registry"] = _select_ui_screen_registry(effective_query, context["site_navigation_map"])
-        context["web_interface_guide"] = select_april_web_interface_guide(machine_request, limit=10)
+        if _active_guide_screen_ids:
+            _registry = dict(context["site_ui_screen_registry"]) if isinstance(context["site_ui_screen_registry"], dict) else {}
+            _registry["screens"] = [row for row in (_registry.get("screens") or []) if isinstance(row, dict) and _text(row.get("id")) in _active_guide_screen_ids]
+            context["site_ui_screen_registry"] = _registry
+        context["web_interface_guide"] = select_april_web_interface_guide(machine_request, limit=10, query_override=effective_query)
+        if _active_functions and isinstance(context["web_interface_guide"], dict):
+            _guide = dict(context["web_interface_guide"])
+            _guide["controls"] = [row for row in (_guide.get("controls") or []) if isinstance(row, dict) and _text(row.get("function_id") or row.get("id")) in set(_active_functions)]
+            if _active_guide_screen_ids:
+                _guide["screens"] = [row for row in (_guide.get("screens") or []) if isinstance(row, dict) and _text(row.get("id")) in _active_guide_screen_ids]
+            context["web_interface_guide"] = _guide
         context["user_visible_interface_guide"] = build_user_visible_interface_guide(
             machine_request, source_guide=context["web_interface_guide"]
         )
@@ -9237,11 +9790,11 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
             "Treat the current Interpretation action_contract (domain=april_ui) and its structured operation/target as the primary routing signal. For a CONTINUE turn, preserve the active UI referent only when current semantic interpretation marks a context-dependent question/previous-answer reference and the selected active branch contains a prior April UI-help exchange; never inherit UI help for a bare acknowledgement or unrelated topic. Use site_navigation_map, site_function_catalog, site_ui_search and site_ui_screenshot_evidence to resolve the real visible control. The local UI searcher indexes screenshot-observed labels and function handlers. Phrase aliases are fallback only, never a required fixed trigger.",
             "The answer is a user-facing walkthrough of the actual April interface, NOT a directory of rooms, modules, APIs, function IDs or feature lists. Start from the screen the user currently sees; describe the visible page/card, where it sits (top bar, right side, below a named card, bottom composer), the exact label/icon, what that control is for, why the user needs it, what to press in order, and what should appear next.",
             "Use user_visible_interface_guide as the preferred vocabulary and compact visual specification. It describes the actual interface in terms the user recognizes: page title, visible card names, button/field labels, appearance, relative location, action and next state. Preserve the on-screen labels exactly where useful, but never expose internal room/module names or IDs in a normal product-help answer or generated visual. The full web_interface_guide and screen registry are internal evidence; translate their findings into plain descriptions of what appears on the user's screen.",
-            "The private screenshot collection is not a gallery for users. Read it as an internal visual map to reconstruct the page. For image output, create a close illustrative UI mockup using the source-derived layout and visible labels; for diagram output, show real page sections and controls in their actual order; for text output, explain without drawing. Never choose a renderer from the word 'screenshot' alone: follow the current Interpretation output/action contract and selected dialogue branch.",
+            "The screenshot collection is private evidence for reading the interface, never a user deliverable. A request for a real screenshot must not trigger image generation or a fabricated screen mockup. Use text for confirmed navigation steps; use a diagram only if the current Interpretation explicitly selected diagram. A synthetic mockup is permitted only when the user explicitly asks for an illustrative mockup, not when they ask for a screenshot. If no exact real capture is available, say so and ask for the user's screenshot for pixel-level annotation.",
             "Use site_ui_search, site_ui_screen_registry, site_ui_screenshot_evidence, site_ui_visual_evidence, site_function_catalog and web_interface_guide together. The web_interface_guide contains the source-derived full-page atlas, individually addressable page controls, all normalized legacy function records, response-renderer controls (graph/table/gallery/video/code/file/diagram), navigation edges, responsive appearance landmarks, capture states, the screen/control/flow/screenshot documentation standard and both tariff branches. When web_help_article_content is present, quote/paraphrase only the selected article/FAQ copy and preserve its draft/future/not-yet-available notices. First select the exact current control/function; then use its parent screen and visual landmarks for the surrounding interface and its function record for the click sequence. Do not substitute lexical matches that belong to another page. Include only the controls needed for this request; never list unrelated sections just because they share a page.",
             "For every interface-help answer, follow site_ui_help_playbook.required_answer_order: identify the screen, provide its exact relative link, describe the visible landmark and exact button/icon, explain the action, give numbered steps, state the expected result and next step, then mention only relevant access limits. If the user asks what a button does, explain that control itself before giving navigation.",
             "For a non-responsive/grey/unclickable control, use site_ui_help_playbook.troubleshooting. Resolve the specific control from the current query/active UI context. If it cannot be identified, do not guess: give only safe general checks and ask for one screenshot showing the control and its page. Do not advise repeated clicks on payment, publishing, or account-deletion buttons.",
-            "If the user asks to be shown where to click, choose the visual mode from web_interface_guide.visual_guide: annotate an authentic captured screenshot only when screenshot_asset_ref and current screenshot geometry exist; otherwise make a clearly labelled illustrative reconstruction or a navigation sequence diagram as requested. The room stores appearance, responsive landmarks and capture states, not a fabricated live screenshot. Never claim the source archive is a live screenshot or that you can see the user's current screen.",
+            "If the user asks where to click, explain the verified route and visible labels in text by default. Annotate an authentic screenshot only when an exact current/user-supplied capture and its geometry are available. Use a navigation diagram only when Interpretation explicitly selects diagram. Never substitute an illustrative reconstruction for a requested real screenshot; generate a mockup only when the user explicitly asks for an illustrative mockup. Never claim to see the user's current screen.",
             "For every requested function, explain: exact starting page and how to reach it, relative screen position, visible button/field label, what it does, why the user goes there, ordered click/input steps, expected result, availability/plan conditions and important limits.",
             "Give a clickable Markdown link using the exact relative path, then ordered steps with visible card/button labels. Distinguish opening a page from performing an action inside the page and from sending/sharing content to another person. Never replace the actual page/button instructions with generic words like 'open settings and find the plan'.",
             "When the user asks to be guided or asks what to click, answer with the actual visible April interface and the exact path. Do not output a room/function list, a generic inventory, or backend route names in place of controls. Distinguish purchases: Premium subscription packages are in Profile → CURRENT PLAN, but April video credits are a separate Video Wallet purchase in the profile card labelled APRIL · C_VIDEO WALLET, opened by «Подключить видеокошелёк». For a Video Wallet/April credits query, never route to CURRENT PLAN or describe wallet credits as Premium. Use the video_wallet knowledge context; package amount and credit quantity must come from the actual checkout, and a balance update is complete only after gateway confirmation. The Plans & Payments Help card is informational, not a purchase button.",
@@ -9251,7 +9804,7 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
             "If a page is marked empty/unimplemented, state that limitation and offer the verified fallback route.",
             "Explain the complete user path: starting screen, exact visible control/card, click action, expected next screen, and what to do next. Keep each step short and numbered; describe back-navigation if the user gets lost.",
             "Handle every sub-request in a multi-part user message separately and in the order asked; keep its target, action, constraints and expected result together.",
-            "Internal IT Room captures are private reading references, never user attachments. Follow the current Interpretation output: image creates a close illustrative reconstruction of the actual visible interface; diagram creates a screen-layout or navigation diagram; text stays text-only. Never claim a reconstruction is a real screenshot. Only an explicit request for an authentic live capture requires a real authorized capture or a user-supplied image.",
+            "Internal interface captures are private reading references, never user attachments. A real-screenshot request never authorizes synthetic image generation. Return only confirmed visible-interface instructions; render a diagram only when Interpretation selected diagram. Generate a mockup only when the user explicitly requests an illustrative mockup. Otherwise ask for a user-supplied screenshot when an actual screen image or pixel-level annotation is needed.",
             "When asked about API, clearly separate the user-facing page (/) from internal transport endpoints (/api/chat and canonical /api/v1/chat); never instruct a user to click an API endpoint and never expose service tokens.",
             "When asked who created April, report only what the repository confirms: the policy/terms archive lists a contact email but explicitly says the legal operator name is still missing. Do not invent an individual or company.",
             "Use the query catalogue to resolve colloquial/inflected phrasing, but do not expose the thousands-case catalogue to the model or claim every route was verified in production.",
@@ -9279,15 +9832,15 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
             prompt_fragments.append("Treat site_ui_help_playbook as the required interaction protocol. It governs how to explain, troubleshoot and visually guide a user; it never authorizes claiming that an action was performed.")
         if context.get("web_interface_guide"):
             prompt_fragments.extend([
-                "Use web_interface_guide as the detailed source-of-truth atlas for the entire April Web interface: page appearance, every listed control, submenu, position, effect, next screen, state and plan rule. Resolve the user's target control before composing the answer; do not infer from a similar label on another screen.",
+                "Use web_interface_guide as the source-of-truth atlas for visible April pages and controls. Resolve the exact current target; include only relevant visible labels, route, steps and next state. Never expose internal implementation details in ordinary help answers.",
                 "The atlas is shared by Free and Premium, but access and disabled states must be rendered according to web_interface_guide.plan_view. A personalized plan is valid only when authenticated plan metadata is explicitly present. If plan=unknown, do not treat the MachineRequest default subscription='Free' as proof: explain the relevant Free/Premium differences or ask for CURRENT PLAN status.",
-                "When the user asks to see or understand a place in April, resolve the exact page and control from the interface atlas. Use the selected internal capture only as private visual input for reading layout, labels, card order and style; never attach or display that source PNG. Follow Interpretation: image means a close illustrative screen reconstruction, diagram means a screen-structure or navigation diagram, text means words only. The registry contains distinct Free and Premium states: never copy the wrong plan state into a reconstruction. Low-resolution captures support layout understanding, not exact pixel coordinates. Label generated screens as illustrative, never as real screenshots.",
+                "When the user asks to see or understand a place in April, resolve the exact page and control from the interface atlas. Use the selected internal capture only as private visual input for reading labels and card order; never attach or display that source PNG. Text is the default. Diagram requires an explicit diagram decision from Interpretation. A UI image requires an explicit user request for an illustrative mockup; never equate a generic image output flag with permission to invent a screenshot. Respect separate Free and Premium states. Low-resolution captures support layout understanding, not exact pixel coordinates. Label any explicitly requested mockup as illustrative, never as a real screenshot.",
                 "For pixel-accurate arrows/circles, require a real captured or user-supplied screenshot. Do not invent x/y coordinates from relative prose. For a route-only request, use a navigation diagram, not a fabricated screen. Always pair a visual with the exact route, visible button label, ordered action and expected result.",
                 "The UI atlas is versioned source knowledge. If a control is not present in the selected screen record, do not invent it. If route/state depends on login, plan, payment gateway, feature flag or backend response, explain the condition explicitly.",
                 "Keep Video Wallet separate from CURRENT PLAN and Premium package checkout. Read actual balance, price and credit quantity only from the current wallet/order payload; never reuse example prices or assumed credit amounts.",
             ])
         if context.get("user_visible_interface_guide"):
-            prompt_fragments.append("Use user_visible_interface_guide for all user-facing descriptions and close visual reconstructions. Use visible page/card/button names, actual labels and relative positions; keep internal IDs and implementation details out of the answer.")
+            prompt_fragments.append("Use user_visible_interface_guide for all user-facing descriptions of the actual April interface. Use visible page/card/button names, actual labels and relative positions; keep internal IDs and implementation details out of the answer. Do not construct a screen image unless the user explicitly asked for an illustrative mockup.")
         if context.get("site_ui_screen_registry"):
             prompt_fragments.append("Use site_ui_screen_registry as the verified source-structure inventory for requested screens. It supplements screenshot-derived visual evidence; do not call source-component landmarks screenshot-observed if there is no screenshot record for that screen.")
         if context.get("web_audit_index"):
