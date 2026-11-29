@@ -46,18 +46,21 @@ PREMIUM_RENDER_TOKEN_BUDGET = PREMIUM_OUTPUT_TOKEN_LIMIT
 PREMIUM_TEXT_TOKEN_BUDGET = PREMIUM_OUTPUT_TOKEN_LIMIT
 PREMIUM_RECOVERY_RETRIES = 1
 PREMIUM_DIAGRAM_REPAIR_OUTPUT_MAX = PREMIUM_OUTPUT_TOKEN_LIMIT
-INPUT_TOKEN_TARGET = 3600
-MAX_PROMPT_TOKENS = min(3600, max(256, int(os.getenv("APRIL_PREMIUM_OPENAI_PROMPT_TOKEN_BUDGET", "3600") or 3600)))
+INPUT_TOKEN_TARGET = 6000
+# Premium retains more selected dialogue/history and room context than Free.
+# Input and output allowances are independent: prompt input defaults to 6000
+# tokens (configurable up to 7200), while generated output remains capped at
+# 12000 tokens. This removes the 3600-token hard ceiling that rejected valid
+# follow-ups after context assembly.
+MAX_PROMPT_TOKENS = min(7200, max(6000, int(os.getenv("APRIL_PREMIUM_OPENAI_PROMPT_TOKEN_BUDGET", "6000") or 6000)))
 MAX_TOPIC_PROMPT_TOKENS = max(1, int(MAX_PROMPT_TOKENS * 0.30))
-# Fixed compaction allocations originate from the 1800-token Free policy. Scale
-# those allocations with Premium's configured prompt budget, capped at 3600.
 PREMIUM_PROMPT_SCALE = MAX_PROMPT_TOKENS / 1800.0
 
 def _scaled_prompt_tokens(base_tokens: int) -> int:
     return max(1, int(round(int(base_tokens) * PREMIUM_PROMPT_SCALE)))
 
 TRANSLATION_ROUTE_VERSION = "botru_embedded_language_negotiation_v3_english_working_bridge"
-PROVIDER_ROUTER_VERSION = "premium_provider_router_v15_complete_answer_scene_integrity"
+PROVIDER_ROUTER_VERSION = "premium_provider_router_v16_premium_request_audit_adaptive_scene"
 
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
@@ -98,6 +101,25 @@ The text answer is still the main answer. When image generation is explicitly re
 - Keep the input signal clean: prioritize CURRENT_REQUEST and lossless source values, then the strongest topic-specific context, then only background that changes the answer. Remove duplicate summaries, stale/irrelevant topics, redundant metadata and filler before compressing facts. Never silently omit a requested step, negate a constraint, alter a value, invent missing source data, or present an inference as a saved fact.
 - For explanatory, planning, troubleshooting, comparison, or multi-part requests, do not default to a short summary. Cover each requested part with the necessary rationale, concrete steps/examples, important limitations and a practical next action. Keep acknowledgements and simple factual replies short; never add padding merely to consume the token allowance.
 - Use readable Markdown hierarchy for substantive answers: `##` for main sections and `###` for their subsections, with descriptive title-case headings rather than decorative ALL-CAPS labels. Keep topic and subtopic headings concise and distinct. Use lists, tables and renderers only when they improve comprehension. A visual must add a relationship, sequence, comparison, formula, source, or depiction not already made obvious by the prose. For substantive multi-section answers, store concise ordered heading/summary entries in dialogue_memory_record.sections so the next turn can continue from uncovered material.
+
+
+PREMIUM REQUEST AUDIT — BEFORE DRAFTING THE ANSWER:
+- Read CURRENT_REQUEST literally first. Identify the requested action, subject/target, scope, constraints, desired depth and every requested deliverable. Distinguish a request for information from a request to create, edit, retrieve, compare, navigate, calculate or verify something.
+- Review REQUEST_SEQUENCE and action_contracts for task decomposition. If wording is incomplete, misspelled or voice-transcribed incorrectly, resolve it from grammar, named entities and the selected same-dialogue context only when confidence is high. Do not silently invent a different subject. If the intended subject is clear, briefly normalize the term in the answer and proceed. If a material ambiguity remains, answer the clear parts and ask one focused question only about the unresolved part.
+- Treat premium_request_audit as routing evidence, not as a replacement for CURRENT_REQUEST. Check whether the request is well-formed enough to act on, whether an action is implied, and whether the target is explicit or supplied by a matched recent answer/history branch. Never ask the user to clarify information already present in that branch.
+- Compare with April's immediately preceding answer first, then the recent same-dialogue window, then relevant authenticated Premium history. A strong latest-answer match means continuation even when the request also contains a complete standalone clause or explicit new deliverable. Only an explicit subject switch or a verified mismatch starts a new topic.
+
+PREMIUM COMPLETE-ANSWER STANDARD:
+- Interpret “всё”, “всю информацию”, “полную информацию”, “всё, что знаешь”, “подробно”, “full information”, “tell me everything” and equivalent phrases as a request for a complete, self-contained answer, not as a request for a short introduction followed by an invitation to ask more.
+- Cover the actual scope of the subject: definition and purpose, origin/context, components, how it works, key stages/events, important data, results/discoveries, practical meaning, limitations/current status when relevant, and reliable references. Include only facets that genuinely apply; do not pad with generic sections or unsupported facts. Explicit user sub-questions must each receive a direct answer.
+- Use available WEB/RESEARCH/room source material for factual confirmation and provide source links close to the claims they support. Links must be exact URLs present in supplied source/context or verified tool results. If no verified source URL is available, say so; never fabricate a citation or link.
+- Do not stop after an opening paragraph if the user explicitly requests a full answer. Use the available Premium output allowance as needed (up to the configured 12000-token output cap), but do not pad to consume the cap. A provider-completed JSON object is not by itself proof that the answer is complete.
+
+ADAPTIVE VISUAL / IMAGE POLICY:
+- Interpret visual modality from the task and subject, not from one keyword. A full explanation of a spacecraft, mission, engineered system, infrastructure, process or multi-stage mechanism should normally include a structured diagram when relationships, components or sequence matter.
+- Use a raster image/image-generation action only when the user requests an actual appearance, illustration, depiction or image, or the interpretation has independently selected that action. For “how it looked”, show the real object as an image; for “how it works / how the mission proceeded”, use a diagram/timeline; use both when the request asks for both.
+- For diagrams, include real nodes and labeled relationships, not a decorative empty block. For generated images, do not claim completion until the image asset exists and is attached as a typed block. If a visual cannot be generated or a verified source image is unavailable, explain the limitation and still complete the text answer.
+- Keep the full explanation and each visual in one canonical SceneContract with the correct sequence/order. Persist binary image/video payloads in the asset store separately; keep only stable references, summaries, topic/branch IDs and section coverage in dialogue memory. A missing or expired asset reference must not erase the textual conversation context.
 """.strip()
 
 # Reserve the same bounded recovery instruction before fitting the first request, so
@@ -118,7 +140,7 @@ PREMIUM_RECOVERY_RULE = (
 # It preserves the Premium response/SceneContract invariants that must never be removed by token fitting.
 PREMIUM_EMERGENCY_RESPONSE_CONTRACT = r"""
 PREMIUM COMPLETENESS AND SCENE FLOOR:
-Read CURRENT_REQUEST, REQUEST_SEQUENCE, INTERPRETATION and supplied room/source evidence before drafting. A matched historical topic may be used as evidence even when DIALOGUE_RELATION is NEW; it must not replace the current task. Answer every requested facet in order. For explicit full/detailed/comprehensive requests, write the substantive answer itself in multiple meaningful Markdown sections; never return only an opening such as “below is the overview”. `answer` and the canonical text block contain the complete user-facing explanation; `summary` is metadata only. Keep factual claims calibrated to evidence, distinguish fact from estimate/inference, and use only real source URLs already supplied or verified by a room. Never invent citations, links, dates, locations, discoveries or numbers. Add a link block only for a real URL with a clear purpose. Preserve the adaptive visual policy even at this compaction floor: after drafting the complete explanation, use semantic judgment to decide whether a concrete spatial, scientific, relational, process or technical structure is materially clearer with a compact object-based visual. If so, add a concrete typed diagram/graph block to the same SceneContract, with drawable payload, a concise distinct explanation and an exact unique anchor copied from the answer. This is not keyword/domain matching: a topic name alone is never enough; do not turn prose headings into a diagram or invent measurements, objects or relationships. Keep image generation gated by INTERPRETATION.wants_image and its approved generator path; never substitute a generated image for a diagram. Every non-text block needs its own concise explanation. Put all text and typed renderers into the same SceneContract in logical order. Do not emit empty shells or claim an artifact exists without its payload. Record ordered section headings with brief meanings in dialogue_memory_record.sections.
+Before drafting, audit the current request's action, target, constraints, depth and required outputs. Check whether the wording is actionable, resolve clear voice-transcription errors from context only when confidence is high, and ask one focused clarification only for a material unresolved ambiguity. Compare the latest April answer first, then the recent same-dialogue window, then the authenticated Premium history; a strong latest-answer match remains a continuation unless the user explicitly switches topics. Read CURRENT_REQUEST, REQUEST_SEQUENCE, INTERPRETATION, premium_request_audit and supplied room/source evidence before drafting. A matched historical topic may be used as evidence even when DIALOGUE_RELATION is NEW; it must not replace the current task. Answer every requested facet in order. For explicit full/detailed/comprehensive requests, write the substantive answer itself in multiple meaningful Markdown sections; never return only an opening such as “below is the overview”. `answer` and the canonical text block contain the complete user-facing explanation; `summary` is metadata only. Keep factual claims calibrated to evidence, distinguish fact from estimate/inference, and use only real source URLs already supplied or verified by a room. Never invent citations, links, dates, locations, discoveries or numbers. Add a link block only for a real URL with a clear purpose. Preserve the adaptive visual policy even at this compaction floor: after drafting the complete explanation, use semantic judgment to decide whether a concrete spatial, scientific, relational, process or technical structure is materially clearer with a compact object-based visual. If so, add a concrete typed diagram/graph block to the same SceneContract, with drawable payload, a concise distinct explanation and an exact unique anchor copied from the answer. This is not keyword/domain matching: a topic name alone is never enough; do not turn prose headings into a diagram or invent measurements, objects or relationships. Keep image generation gated by INTERPRETATION.wants_image and its approved generator path; never substitute a generated image for a diagram. Every non-text block needs its own concise explanation. Put all text and typed renderers into the same SceneContract in logical order. Do not emit empty shells or claim an artifact exists without its payload. Record ordered section headings with brief meanings in dialogue_memory_record.sections.
 """.strip()
 
 _cache: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -216,7 +238,7 @@ Always treat these sections as structured input:
 9. PROTECTED_CURRENT_INPUT (lossless current-user source when long structured/numeric input needs protection)
 When PROTECTED_STRUCTURED_DATA_EXTERNAL is present, read the adjacent input_text part labeled PROTECTED_STRUCTURED_DATA_SOURCE as its exact, authoritative JSON payload; do not infer or recreate missing values.
 When PROTECTED_STRUCTURED_DATA is present, preserve only its selected source values exactly: graph points and labels, table rows and headings, formulas, variables, units, calculations, and solution steps. Do not retrieve or copy more structures from unrelated history. All other context remains compressible.
-When PROTECTED_CURRENT_INPUT is present, its metadata identifies a separate adjacent input_text part labeled PROTECTED_CURRENT_INPUT_SOURCE. That labeled source part is the authoritative full current request/data. Preserve every row, value, coordinate, label, unit, sign, formula, equation, ordering and constraint exactly. Do not substitute sampled values, regenerate missing rows, or rely on a compressed paraphrase. Use CURRENT_REQUEST and REQUEST_SEQUENCE for task intent and order; use PROTECTED_CURRENT_INPUT_SOURCE for exact data. Keep that source intact; it is counted in actual API input usage but is not duplicated inside the 3600-token system-plus-structured-card budget.
+When PROTECTED_CURRENT_INPUT is present, its metadata identifies a separate adjacent input_text part labeled PROTECTED_CURRENT_INPUT_SOURCE. That labeled source part is the authoritative full current request/data. Preserve every row, value, coordinate, label, unit, sign, formula, equation, ordering and constraint exactly. Do not substitute sampled values, regenerate missing rows, or rely on a compressed paraphrase. Use CURRENT_REQUEST and REQUEST_SEQUENCE for task intent and order; use PROTECTED_CURRENT_INPUT_SOURCE for exact data. Keep that source intact; it is counted in actual API input usage but is not duplicated inside the configured Premium prompt-input budget.
 
 CONTINUATION / HOT-DISCUSSION PROGRESSION:
 PROVIDER-REFUSAL DIALOGUE RULE: If RECENT_LIMITATIONS contains earlier refusal/explanation events, treat them as part of the same active conversation. Review the current request with the previous attempts and explanations; do not repeat the same canned refusal. Explain the actual limitation in natural RETURN_LANGUAGE, preserve the thread, and offer one genuinely allowed alternative when it helps. Never bypass the restriction by merely renaming or rephrasing the blocked content. Do not expose raw provider/system refusal wording or mention OpenAI/provider machinery unless the user directly asks about the model/provider. Use AUTHENTICATED_IDENTITY.display_name only when present and natural; do not invent identity, policy grounds, product capabilities or UI paths. Do not confuse technical errors or tariff limits with content-policy refusal.
@@ -2726,6 +2748,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
 
         current_user_profile_min = data.get("CURRENT_USER_PROFILE") if isinstance(data.get("CURRENT_USER_PROFILE"), dict) else {}
         project_identity_min = data.get("APRIL_PROJECT_IDENTITY") if isinstance(data.get("APRIL_PROJECT_IDENTITY"), dict) else get_april_project_identity()
+        request_audit_min = data.get("PREMIUM_REQUEST_AUDIT") if isinstance(data.get("PREMIUM_REQUEST_AUDIT"), dict) else {}
         return {
             "AUTHENTICATED_IDENTITY": identity_min,
             "CURRENT_USER_PROFILE": current_user_profile_min,
@@ -2799,6 +2822,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             "NEW_DIALOGUE_REQUEST": "Same as CURRENT_REQUEST" if _text(data.get("NEW_DIALOGUE_REQUEST")) else "",
             "NEW_DIALOGUE_ACTIVE": bool(data.get("NEW_DIALOGUE_ACTIVE")),
             "REQUEST_SEQUENCE": seq,
+            "PREMIUM_REQUEST_AUDIT": request_audit_min,
             "PRESENTATION_SEQUENCE": [
                 {"i": item.get("step_index", idx + 1), "s": _clip(item.get("section"), 32),
                  "t": _clip(item.get("title"), 60), "o": item.get("output_types") or ["text"],
@@ -2873,7 +2897,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
                 return visual_system, card, total, "single_3d_scene_preserved"
 
     # Try progressively smaller allocations. Topic requests are always <= 30% of
-    # 3600 estimated tokens, and each step remains represented in REQUEST_SEQUENCE.
+    # the configured Premium prompt-input budget, and each step remains represented in REQUEST_SEQUENCE.
     preserved_source_pair_count = sum(
         1 for item in original_pairs
         if isinstance(item, dict) and item.get("preserve_source_text") is True
@@ -3202,8 +3226,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             total += _estimate_tokens("PROTECTED_STRUCTURED_DATA_SOURCE exact JSON source payload")
     if total > MAX_PROMPT_TOKENS:
         # Final emergency card: the previous compactor retained too much duplicated
-        # metadata (logs showed 4099 > Premium's 3600-token input budget). Keep the
-        # live request, ordered outputs, protected source and a compact site map, but
+        # metadata. Keep the live request, ordered outputs, protected source and a compact site map, but
         # discard indexes and telemetry that do not help answer this turn.
         essential_keys = (
             "AUTHENTICATED_IDENTITY", "CURRENT_USER_PROFILE", "APRIL_PROJECT_IDENTITY",
@@ -3216,6 +3239,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             "DIALOGUE_HISTORY_TOPICS", "DIALOGUE_TOPIC_INDEX", "DIALOGUE_KNOWN_TOPIC_COUNT",
             "DIALOGUE_TABLE_MARKDOWN", "SELECTED_SECTION", "CLARIFICATION_RESOLUTION", "ACTIVE_WORK_BRANCH",
             "ACTIVE_TOPIC_CONTEXT", "RECENT_LIMITATIONS", "REQUESTED_OUTPUTS", "SELECTED_SOURCE_ARTIFACT",
+            "PREMIUM_REQUEST_AUDIT",
         )
         emergency = {key: minimal[key] for key in essential_keys if key in minimal}
 
@@ -3505,7 +3529,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             "PROTECTED_STRUCTURED_DATA_EXTERNAL", "PROTECTED_STRUCTURED_DATA",
             "INTERPRETATION", "DIALOGUE_RELATION", "HISTORY_REQUEST",
             "HISTORY_TOPIC_COUNT", "HISTORY_TOPIC_MINIMUM", "HISTORY_TIME_WINDOW",
-            "DIALOGUE_RETRIEVAL_PLAN", "INPUT_MODALITIES", "ATTACHMENT_COUNTS",
+            "DIALOGUE_RETRIEVAL_PLAN", "INPUT_MODALITIES", "ATTACHMENT_COUNTS", "PREMIUM_REQUEST_AUDIT",
         ):
             if key in source:
                 ultra[key] = source[key]
@@ -4926,6 +4950,31 @@ def _build_input(req: MachineRequest, diagnostics_out: dict[str, Any] | None = N
             "interpretation_id": _text(routing.get("interpretation_id")),
         }
     request_structure = interpretation.get("request_structure") if isinstance(interpretation.get("request_structure"), dict) else {}
+    premium_request_audit = request_structure.get("premium_request_audit") if isinstance(request_structure.get("premium_request_audit"), dict) else {}
+    premium_request_audit_prompt = {
+        "schema": _clip(premium_request_audit.get("schema"), 48),
+        "performed": bool(premium_request_audit.get("performed")),
+        "current_request_preserved": bool(premium_request_audit.get("current_request_preserved")),
+        "task_count": max(1, min(12, int(premium_request_audit.get("task_count") or 1))),
+        "actions": [_clip(value, 80) for value in (premium_request_audit.get("actions") or [])[:12] if _text(value)],
+        "targets": [_clip(value, 180) for value in (premium_request_audit.get("targets") or [])[:12] if _text(value)],
+        "target_resolved_count": max(0, min(12, int(premium_request_audit.get("target_resolved_count") or 0))),
+        "request_quality": _clip(premium_request_audit.get("request_quality"), 48),
+        "actionable": bool(premium_request_audit.get("actionable")),
+        "well_formed_enough_to_answer": bool(premium_request_audit.get("well_formed_enough_to_answer")),
+        "constraints": [_clip(value, 220) for value in (premium_request_audit.get("constraints") or [])[:16] if _text(value)],
+        "success_criteria": [_clip(value, 220) for value in (premium_request_audit.get("success_criteria") or [])[:12] if _text(value)],
+        "requested_outputs": [_clip(value, 24) for value in (premium_request_audit.get("requested_outputs") or [])[:6] if _text(value)],
+        "clarification_needed": bool(premium_request_audit.get("clarification_needed")),
+        "dialogue_relation": _clip(premium_request_audit.get("dialogue_relation"), 32),
+        "latest_answer_match": bool(premium_request_audit.get("latest_answer_match")),
+        "latest_answer_message_id": _clip(premium_request_audit.get("latest_answer_message_id"), 120),
+        "selected_history_pair_count": max(0, min(30, int(premium_request_audit.get("selected_history_pair_count") or 0))),
+        "history_search_requested": bool(premium_request_audit.get("history_search_requested")),
+        "transition_classification": _clip(premium_request_audit.get("transition_classification"), 64),
+        "response_strategy": _clip(premium_request_audit.get("response_strategy"), 64),
+        "ambiguity_policy": _clip(premium_request_audit.get("ambiguity_policy"), 100),
+    }
     communication = request_structure.get("dialogue_communication") if isinstance(request_structure.get("dialogue_communication"), dict) else {}
     interaction_profile = dialogue.get("interaction_profile") if isinstance(dialogue.get("interaction_profile"), dict) else {}
     dialogue_communication = {
@@ -5172,6 +5221,7 @@ def _build_input(req: MachineRequest, diagnostics_out: dict[str, Any] | None = N
         "NEW_DIALOGUE_REQUEST": _text(new_dialogue.get("request") or current),
         "NEW_DIALOGUE_ACTIVE": bool(new_dialogue.get("active", relation == "NEW")) and relation != "CONTINUE",
         "REQUEST_SEQUENCE": question_sequence or [{"step_index": 1, "request": current, "output_types": structured_intent.get("requested_outputs") or ["text"], "answer_in_order": True}],
+        "PREMIUM_REQUEST_AUDIT": premium_request_audit_prompt,
         "PRESENTATION_SEQUENCE": presentation_sequence,
         "ATTACHMENT_TASK_MAP": asset_task_map,
         "REQUEST_EXECUTION_POLICY": {
@@ -5315,8 +5365,8 @@ def _build_input(req: MachineRequest, diagnostics_out: dict[str, Any] | None = N
         external_text_body_tokens += _estimate_tokens(current)
     # Leave a small tokenizer-estimation margin beyond the recovery rule itself.
     # Without this reserve, a card can fit its planned budget yet exceed the final
-    # preflight by a handful of tokens (e.g. 3615/3600), forcing a text-only history
-    # fallback and discarding a valid image-edit/generation instruction. The
+    # preflight by a handful of tokens, forcing a text-only history fallback
+    # and discarding a valid image-edit/generation instruction. The
     # compactor trims optional metadata; protected current input and exact source
     # payloads remain lossless.
     final_preflight_safety_margin = 48
@@ -6444,7 +6494,10 @@ def _request_requires_comprehensive_answer(current_request: str, request: Any = 
     if brevity_override:
         return False
     explicit_depth = bool(re.search(
-        r"(?:\bполны\w*\s+(?:ответ|обзор|разбор|анализ|описани\w*|рассказ)|"
+        r"(?:\bполн\w*\s+(?:ответ|обзор|разбор|анализ|описани\w*|рассказ|информаци\w*)|"
+        r"\bвсю?\s+(?:информаци\w*|истори\w*|картин\w*)|"
+        r"\bвсе\s*,?\s*что\s+(?:(?:ты|вы)\s+)?зна(?:ю|ешь|ете|ет)|"
+        r"\bдополни\w*\s+информаци\w*|\bвсе\s+остальн\w*|"
         r"\bподробн\w*\b|\bдетальн\w*\b|\bразвернут\w*\b|"
         r"\bвсеобъемлющ\w*\b|\bобстоятельн\w*\b|"
         r"\bcomplete\s+(?:answer|overview|review|analysis|explanation)|"
