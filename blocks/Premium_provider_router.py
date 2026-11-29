@@ -6509,6 +6509,26 @@ def _request_requires_comprehensive_answer(current_request: str, request: Any = 
     if explicit_depth:
         return True
 
+    # A multi-step UI walkthrough is still one concise user task. Do not apply
+    # the long-form article threshold solely because the interpreter split it
+    # into fragments such as "how are they shown?" + "show on screenshot".
+    try:
+        intent = (
+            request.get("intent") if isinstance(request, dict) and isinstance(request.get("intent"), dict)
+            else getattr(request, "intent", {})
+        )
+        routing = (
+            request.get("routing") if isinstance(request, dict) and isinstance(request.get("routing"), dict)
+            else getattr(request, "routing", {})
+        )
+        if isinstance(intent, dict):
+            nested = intent.get("intent") if isinstance(intent.get("intent"), dict) else {}
+            structure = intent.get("request_structure") if isinstance(intent.get("request_structure"), dict) else {}
+            if nested.get("site_navigation_help") or nested.get("site_navigation_context_followup") or structure.get("site_navigation_context_followup") or (isinstance(routing, dict) and routing.get("site_help_requested")):
+                return False
+    except Exception:
+        pass
+
     # Multiple decomposed tasks are also a completeness requirement even without
     # a literal “full/detailed” marker.
     try:
