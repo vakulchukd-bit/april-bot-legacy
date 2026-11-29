@@ -2403,8 +2403,15 @@ async def execute(
     if not has_non_voice_attachment and not _text(resume_message_id):
         try:
             from blocks.C_IT_ROOM import is_site_help_query as _is_site_help_query
+            _pragmatic = semantic_interpretation.get("pragmatic_features") if isinstance(semantic_interpretation.get("pragmatic_features"), dict) else {}
+            _repair_turn = bool(
+                semantic_interpretation.get("active_branch_repair")
+                or semantic_interpretation.get("previous_answer_reference")
+                or _pragmatic.get("active_branch_repair")
+                or _pragmatic.get("previous_answer_reference")
+            )
             direct_site_help_turn = bool(_is_site_help_query(current_text)) and not bool(
-                semantic_interpretation.get("history_request")
+                semantic_interpretation.get("history_request") or _repair_turn
             )
         except Exception as _site_detect_error:
             _apr_timing_log("site_help_fast_path_detection_failed", None, error=type(_site_detect_error).__name__)
@@ -3472,6 +3479,34 @@ async def execute(
     request_structure["question_sequence"] = question_sequence
     request_structure["answer_sequence_in_order"] = True
     request_structure["question_search_engine"] = "state_manager_per_question_semantic_v3_last_answer_relation"
+    # Finalize the common request/scene contract only after dialogue arbitration.
+    # This keeps Free and Premium aligned when the memory engine reclassifies a
+    # clarification as a continuation of the active exchange.
+    try:
+        _refresh_scene_intent_contract = _interpretation_identity.refresh_scene_intent_contract
+        _input_modalities = ["text"]
+        if has_voice_input:
+            _input_modalities.append("voice_transcript")
+        if visual_context:
+            _input_modalities.append("image")
+        if file_inputs or file_contents:
+            _input_modalities.append("file")
+        _refresh_scene_intent_contract(
+            semantic_interpretation, original or current_text,
+            dialogue_relation=_text(dialogue_context.get("relation") or semantic_interpretation.get("relation_hint") or "NEW"),
+            task_count=len(question_sequence),
+            requested_outputs=(
+                (interpretation.get("intent") or {}).get("requested_outputs")
+                if isinstance(interpretation.get("intent"), dict)
+                else ["text"]
+            ),
+            input_modalities=_input_modalities,
+        )
+    except Exception as _scene_contract_refresh_error:
+        _apr_timing_log(
+            "request_scene_contract_refresh_failed", None,
+            error=type(_scene_contract_refresh_error).__name__,
+        )
     request_structure["semantic_interpretation"] = semantic_interpretation
     request_structure["semantic_interpretation_version"] = "april_request_semantics_v1"
     request_structure["dialogue_route_reconciled"] = bool(sync_active_branch)
