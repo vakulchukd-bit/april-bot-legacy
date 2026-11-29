@@ -2121,6 +2121,36 @@ def _enhance_requested_outputs(text: str, explicit_outputs: list[str]) -> list[s
     if workflow_or_architecture and explicit_workflow_visual_action and not explicit_image_request and "diagram" not in outputs:
         outputs.append("diagram")
 
+    # Premium's comprehensive-answer mode should deliver the structural picture
+    # on the first turn when the subject is inherently a mission, spacecraft,
+    # engineered system or multi-stage process. This is a diagram decision, not
+    # a generic image-generation trigger and not a fixed visual requirement for
+    # biographies or ordinary factual questions.
+    comprehensive_request = bool(re.search(
+        r"(?:все\s*,?\s*что\s+(?:(?:ты|вы)\s+)?зна(?:ешь|ете)|всю?\s+(?:полную\s+)?информаци\w*|"
+        r"полн\w*\s+(?:информаци\w*|ответ\w*|обзор\w*|разбор\w*|описани\w*)|"
+        r"подробн\w*|детальн\w*|развернут\w*|всеобъемлющ\w*|всю\s+истори\w*|"
+        r"дополни\w*\s+информаци\w*|все\s+остальн\w*|"
+        r"tell\s+me\s+everything|everything\s+(?:about|you\s+know)|full\s+information|"
+        r"comprehensive\s+(?:overview|answer|explanation)|in[- ]depth\s+(?:overview|explanation))",
+        low, re.IGNORECASE,
+    ))
+    mission_or_system_subject = bool(re.search(
+        r"(?:космическ\w*|спутник\w*|зонд\w*|вояджер\w*|кассини\w*|мисси\w*|"
+        r"орбитальн\w*|посадочн\w*\s+аппарат\w*|космолет\w*|ракета\w*|"
+        r"космическ\w*\s+станци\w*|инфраструктур\w*|архитектур\w*|"
+        r"инженерн\w*\s+систем\w*|техническ\w*\s+систем\w*|pipeline|architecture|"
+        r"spacecraft|space\s+mission|orbiter|lander|space\s+station|infrastructure|system\s+architecture)",
+        low, re.IGNORECASE,
+    ))
+    explicitly_no_diagram = bool(re.search(
+        r"(?:только\s+текст|без\s+(?:схем|диаграмм|визуализац)|не\s+(?:нужна|нужно|надо)\s+(?:схема|диаграмма)|"
+        r"не\s+(?:показывай|добавляй)\s+(?:схему|диаграмму)|text\s+only|no\s+diagram)",
+        low, re.IGNORECASE,
+    ))
+    if comprehensive_request and mission_or_system_subject and not explicitly_no_diagram and "diagram" not in outputs:
+        outputs.append("diagram")
+
     # Table intent may use Russian inverted word order or an adjective between
     # the verb and noun ("таблицу покажи периодическую", "покажи периодическую
     # таблицу"). Detect the requested renderer before generic visual-action
@@ -2180,6 +2210,10 @@ def _enhance_requested_outputs(text: str, explicit_outputs: list[str]) -> list[s
         # additive, not a reason to delete a separately requested visual.
         if "image" not in outputs:
             outputs.append("image")
+    elif appearance_cue and explicit_workflow_visual_action and not explicitly_no_diagram and "image" not in outputs:
+        # An explicit request to show what a named object looked like is a raster
+        # illustration request; a plain question about appearance remains text.
+        outputs.append("image")
     elif "graph" not in outputs and _implicit_visual_request_as_diagram(low, outputs) and "diagram" not in outputs:
         # Generic drawing/showing of an object is the lightweight structured
         # visual path. Explicit picture/image/photo wording remains on Images.
@@ -7953,6 +7987,25 @@ def build_interpretation(
         requested_outputs = [kind for kind in requested_outputs if kind != "video"] or ["text"]
     if "text" not in requested_outputs:
         requested_outputs.insert(0, "text")
+    # Keep the adaptive renderer decision synchronized across the parent intent,
+    # ordered task sequence and presentation sequence. SceneContract must never
+    # receive a diagram authorization in one layer and a text-only allow-list in
+    # another layer.
+    _normalized_output_set = set(requested_outputs)
+    if "diagram" in _normalized_output_set:
+        for _sequence_item in question_sequence:
+            if isinstance(_sequence_item, dict):
+                _step_outputs = _sequence_item.get("output_types")
+                _step_outputs = list(_step_outputs) if isinstance(_step_outputs, (list, tuple, set)) else ["text"]
+                if "diagram" not in _step_outputs:
+                    _step_outputs.append("diagram")
+                _sequence_item["output_types"] = list(dict.fromkeys(_step_outputs))
+        if presentation_sequence:
+            _presentation_outputs = presentation_sequence[-1].get("output_types")
+            _presentation_outputs = list(_presentation_outputs) if isinstance(_presentation_outputs, (list, tuple, set)) else ["text"]
+            if "diagram" not in _presentation_outputs:
+                _presentation_outputs.append("diagram")
+            presentation_sequence[-1]["output_types"] = list(dict.fromkeys(_presentation_outputs))
     if dialogue_profile_request:
         requested_outputs = list(dict.fromkeys(["text", "image", *requested_outputs]))
     routing_capabilities = _infer_routing_capabilities(original or text)
@@ -8676,12 +8729,13 @@ def build_interpretation(
             "answer_sequence_in_order": True,
             "premium_render_budget": {
                 "total_output_tokens": 12000,
-                "render_payload_tokens": 4800,
-                "explanation_and_answer_tokens": 7200,
-                "visual_share_percent": 40,
-                "text_share_percent": 60,
+                "render_payload_tokens": 12000,
+                "explanation_and_answer_tokens": 12000,
+                "visual_share_percent": "adaptive_no_fixed_share",
+                "text_share_percent": "adaptive_no_fixed_share",
                 "render_budget_included_in_total": True,
-                "renderer_selection": "explicit_request_then_semantic_value",
+                "allocation_policy": "full_text_and_requested_renderers_share_one_12000_token_ceiling_no_fixed_split",
+                "renderer_selection": "interpretation_then_scene_contract_adaptive_value",
                 "scene_order": "interleave_explanation_and_visual_by_step_index",
             },
             "presentation_contract": {
