@@ -6752,6 +6752,14 @@ def search_dialogue_context(
     explicit_historical_artifact_request = bool(
         preclassified_artifact_kind and _explicit_historical_artifact_reference(query)
     )
+    _pre_pragmatic = query_interpretation.get("pragmatic_features") if isinstance(query_interpretation.get("pragmatic_features"), dict) else {}
+    correction_preload = bool(
+        query_interpretation.get("active_branch_repair")
+        or query_interpretation.get("previous_answer_reference")
+        or _pre_pragmatic.get("active_branch_repair")
+        or _pre_pragmatic.get("previous_answer_reference")
+        or _pre_pragmatic.get("correction")
+    )
     site_navigation_preload = bool(
         (
             query_interpretation.get("site_navigation_request")
@@ -6760,6 +6768,7 @@ def search_dialogue_context(
                 if isinstance(query_interpretation.get("features"), dict) else False)
         )
         and not explicit_historical_artifact_request
+        and not correction_preload
     )
     latest_exchange_available = bool(latest_exchange_analysis.get("available"))
     latest_exchange_independent_request = bool(
@@ -6768,6 +6777,7 @@ def search_dialogue_context(
         and latest_exchange_analysis.get("has_independent_payload")
         and not explicit_history_preload
         and not explicit_prior_pointer_preload
+        and not correction_preload
     )
     # A named subject that did not match the last ten exchanges must be checked
     # against this authenticated user's retained Premium history before it can
@@ -11258,6 +11268,7 @@ def search_dialogue_context(
         and not explicit_historical_artifact_request
         and not explicit_artifact_followup
         and not contextual_history_match
+        and not is_correction
     ):
         # UI guidance is a new operation on the product interface, not a continuation
         # of whichever old task happens to be marked hot. Never attach an unrelated
