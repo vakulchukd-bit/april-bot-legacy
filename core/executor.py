@@ -3732,7 +3732,11 @@ async def execute(
     # room was selected. Site help is a knowledge lookup, not a mutually exclusive
     # renderer choice; this fixes missing map context for simple voice questions.
     try:
-        from blocks.C_IT_ROOM import build_machine_contribution as _build_it_room_contribution
+        from blocks.C_IT_ROOM import (
+            build_machine_contribution as _build_it_room_contribution,
+            apply_active_site_ui_context_to_machine_request as _apply_site_ui_context_anchor,
+        )
+        _apply_site_ui_context_anchor(request)
         _it_contribution = _build_it_room_contribution(request)
         _it_context = _it_contribution.get("knowledge_context") if isinstance(_it_contribution, dict) else None
         if isinstance(_it_context, dict) and _it_context.get("site_help_requested"):
