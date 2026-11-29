@@ -15,6 +15,220 @@ from typing import Any
 from uuid import uuid4
 import re
 
+
+def _intent_contract_normalise(value: Any) -> str:
+    return re.sub(r"\s+", " ", str(value or "").lower().replace("ё", "е")).strip()
+
+
+_REFRAME_RE = re.compile(
+    r"(?:^|[.!?;]\s*|\bто\s+есть\s+)"
+    r"(?:нет[,! ]*\s*)?(?:я\s+(?:имел|имела|имели)\s+в\s*(?:виду|ввиду)|"
+    r"я\s+мав\s+на\s+уваз[іи]|"
+    r"(?:what\s+i\s+meant\s+(?:was|is)|i\s+meant\s+to\s+say|i\s+was\s+referring\s+to))\b",
+    re.IGNORECASE,
+)
+
+
+def is_explicit_clarification_reframe(value: Any) -> bool:
+    """Detect an explicit re-interpretation/correction, even with a long payload."""
+    return bool(_REFRAME_RE.search(_intent_contract_normalise(value)))
+
+
+_DIGITAL_TARGET_RE = re.compile(
+    r"(?:сообществ\w*|community|форум\w*|forum|чат\w*|\bchat\b|"
+    r"групп\w*|\bgroup\b|канал\w*|\bchannel\b|"
+    r"страниц\w*|\bpage\b|раздел\w*|\bsection\b|"
+    r"сайт\w*|\bwebsite\b|\bsite\b|приложени\w*|\bapp\b|"
+    r"личн\w*\s+кабинет|профил\w*|\bprofile\b|аккаунт\w*|\baccount\b)",
+    re.IGNORECASE,
+)
+_DIGITAL_ACTION_RE = re.compile(
+    r"(?:напис\w*\s+(?:сообщени\w*|пост\w*)|отправ\w*\s+сообщени\w*|"
+    r"пообща\w*|обща\w*\s+(?:с\s+)?(?:люд\w*|участник\w*|христиан\w*)|"
+    r"перепис\w*|опубликов\w*|создать\s+пост|комментир\w*|"
+    r"вступ\w*\s+в\s+(?:групп\w*|сообществ\w*)|"
+    r"online|онлайн|в\s+интернет\w*)",
+    re.IGNORECASE,
+)
+_PHYSICAL_ANCHOR_RE = re.compile(
+    r"(?:\b(?:улиц[аеиуы]|ул\.?|проспект\w*|просп\.?|площад\w*|переул\w*|"
+    r"бульвар\w*|шоссе|набережн\w*|адрес|здани\w*|офис\w*|дом\s*(?:№|номер)?\s*\d+)\b|"
+    r"\b(?:автовокзал\w*|вокзал\w*|аэропорт\w*|станци\w*|остановк\w*|"
+    r"больниц\w*|аптек\w*|магазин\w*|супермаркет\w*|музе\w*|театр\w*|"
+    r"отел\w*|гостиниц\w*|паркинг\w*|парковк\w*|церк\w*|храм\w*)\b|"
+    r"\b\d{1,5}\s*(?:[а-яa-z])?\s*(?:улиц\w*|ул\.?|дом\w*)\b)",
+    re.IGNORECASE,
+)
+_ENDPOINT_FRAME_RE = re.compile(
+    r"\b(?:с|со|из|от|from)\s+.{1,90}\s+(?:до|к|в|во|на|to|towards)\s+.{1,4}",
+    re.IGNORECASE,
+)
+_PHYSICAL_ACTION_RE = re.compile(
+    r"(?:маршрут|путь|проезд|пролож\w*|как\s+(?:мне\s+)?(?:добрат\w*|доехат\w*|дойт\w*|пройт\w*)|"
+    r"направлени\w*|directions|\broute\b|navigate|how\s+do\s+i\s+get)",
+    re.IGNORECASE,
+)
+
+
+def classify_navigation_domain(value: Any) -> dict[str, Any]:
+    """Classify whether navigation is about April UI, a digital space or a real place.
+
+    A physical route requires physical destination evidence or an explicit from/to
+    structure. A generic "как пройти" is never enough on its own.
+    """
+    text = _intent_contract_normalise(value)
+    if not text:
+        return {
+            "schema": "april_navigation_domain_v1", "domain": "GENERAL",
+            "digital_target": False, "digital_action": False,
+            "physical_anchor": False, "explicit_endpoint_frame": False,
+        }
+
+    digital_target = bool(_DIGITAL_TARGET_RE.search(text))
+    digital_action = bool(_DIGITAL_ACTION_RE.search(text))
+    physical_anchor = bool(_PHYSICAL_ANCHOR_RE.search(text))
+    endpoint_frame = bool(_ENDPOINT_FRAME_RE.search(text))
+    physical_action = bool(_PHYSICAL_ACTION_RE.search(text))
+    april_brand = bool(re.search(r"\b(?:april|април\w*)\b", text, re.IGNORECASE))
+
+    # The product name plus a community/page/chat target is product navigation.
+    # A digital interaction description is also decisive unless the message gives
+    # an actual street/address/building destination.
+    explicit_physical_location = bool(re.search(
+        r"(?:\b(?:по\s+адресу|адрес|здани\w*|офис\w*|улиц\w*|ул\.?|проспект\w*|дом\s*№?)\b|"
+        r"\b(?:автовокзал\w*|аэропорт\w*|больниц\w*|аптек\w*|остановк\w*)\b)",
+        text, re.IGNORECASE,
+    ))
+    virtual_space = digital_target and (
+        digital_action or april_brand or not explicit_physical_location
+    )
+    if virtual_space:
+        domain = "APRIL_UI" if april_brand else "DIGITAL_SPACE"
+    elif physical_action and (physical_anchor or endpoint_frame):
+        domain = "PHYSICAL_WORLD"
+    else:
+        domain = "GENERAL"
+
+    return {
+        "schema": "april_navigation_domain_v1",
+        "domain": domain,
+        "digital_target": digital_target,
+        "digital_action": digital_action,
+        "physical_anchor": physical_anchor,
+        "explicit_endpoint_frame": endpoint_frame,
+        "physical_action": physical_action,
+        "virtual_space": virtual_space,
+    }
+
+
+def build_scene_intent_contract(
+    *,
+    primary_intent: str,
+    direction: str,
+    dialogue_relation: str,
+    topic_reference: str,
+    requires_memory: bool,
+    history_request: bool,
+    active_branch_repair: bool,
+    site_navigation_request: bool,
+    request_text: Any,
+) -> dict[str, Any]:
+    """Compact shared intent contract; the original request remains unmodified."""
+    nav = classify_navigation_domain(request_text)
+    return {
+        "schema": "april_request_scene_intent_v1",
+        "intent": str(primary_intent or "NEW_INFORMATION").upper(),
+        "operation": str(direction or "ANSWER_NEW_REQUEST").upper(),
+        "dialogue_relation": str(dialogue_relation or "NEW").upper(),
+        "topic_reference": str(topic_reference or "UNSPECIFIED").upper(),
+        "domain": "APRIL_UI" if site_navigation_request else nav["domain"],
+        "requires_memory": bool(requires_memory),
+        "history_request": bool(history_request),
+        "active_branch_repair": bool(active_branch_repair),
+        "site_navigation_request": bool(site_navigation_request),
+        "request_chars": len(str(request_text or "")),
+        "interpretation_policy": "WHOLE_REQUEST_PLUS_VALIDATED_DIALOGUE_CONTEXT",
+        "preserve_complete_current_request": True,
+        "avoid_single_keyword_routing": True,
+    }
+
+
+def refresh_scene_intent_contract(
+    semantics: dict[str, Any],
+    request_text: Any,
+    *,
+    dialogue_relation: Any = None,
+    task_count: Any = None,
+    requested_outputs: Any = None,
+    input_modalities: Any = None,
+) -> dict[str, Any]:
+    """Refresh the shared contract after dialogue routing has been reconciled.
+
+    Both executors call this at the final request-structure boundary so the
+    contract cannot retain a stale pre-memory ``NEW`` decision after State
+    Manager has selected an active branch. The source request is never rewritten.
+    """
+    if not isinstance(semantics, dict):
+        semantics = {}
+    features = semantics.get("features") if isinstance(semantics.get("features"), dict) else {}
+    pragmatic = semantics.get("pragmatic_features") if isinstance(semantics.get("pragmatic_features"), dict) else {}
+    requested_relation = _intent_contract_normalise(dialogue_relation).upper() if dialogue_relation is not None else ""
+    semantic_relation = _intent_contract_normalise(semantics.get("relation_hint") or "NEW").upper()
+    active_repair = bool(
+        semantics.get("active_branch_repair")
+        or semantics.get("previous_answer_reference")
+        or features.get("active_branch_repair")
+        or features.get("previous_answer_reference")
+        or pragmatic.get("active_branch_repair")
+        or pragmatic.get("previous_answer_reference")
+        or pragmatic.get("correction")
+    )
+    # An explicit correction is a dialogue pointer even if the storage lookup
+    # temporarily reports NEW (e.g. a cold cache or a missing recent index row).
+    # A positive CONTINUE/HISTORY relation from State Manager remains authoritative.
+    if requested_relation in {"CONTINUE", "FOLLOWUP", "CONTINUATION", "HISTORY_LOOKUP"}:
+        relation = requested_relation
+    elif active_repair and semantic_relation in {"CONTINUE", "FOLLOWUP", "CONTINUATION"}:
+        relation = semantic_relation
+    else:
+        relation = requested_relation or semantic_relation or "NEW"
+    site_navigation = bool(
+        semantics.get("site_navigation_request")
+        or _intent_contract_normalise(semantics.get("topic_reference")).upper() == "SITE_NAVIGATION"
+        or features.get("site_navigation_request")
+    )
+    contract = build_scene_intent_contract(
+        primary_intent=_intent_contract_normalise(semantics.get("primary_intent") or "NEW_INFORMATION").upper(),
+        direction=_intent_contract_normalise(semantics.get("direction") or "ANSWER_NEW_REQUEST").upper(),
+        dialogue_relation=relation,
+        topic_reference=_intent_contract_normalise(semantics.get("topic_reference") or "UNSPECIFIED").upper(),
+        requires_memory=bool(semantics.get("requires_memory")),
+        history_request=bool(semantics.get("history_request")),
+        active_branch_repair=active_repair,
+        site_navigation_request=site_navigation,
+        request_text=request_text,
+    )
+    try:
+        count = int(task_count) if task_count is not None else 0
+    except (TypeError, ValueError):
+        count = 0
+    contract["task_count"] = max(0, count)
+    contract["compound_request"] = count > 1
+    if isinstance(requested_outputs, (list, tuple, set)):
+        contract["requested_outputs"] = list(dict.fromkeys(
+            str(item).strip().lower() for item in requested_outputs if str(item).strip()
+        ))[:12]
+    if isinstance(input_modalities, (list, tuple, set)):
+        contract["input_modalities"] = list(dict.fromkeys(
+            str(item).strip().lower() for item in input_modalities if str(item).strip()
+        ))[:8]
+    contract["dialogue_relation_source"] = (
+        "reconciled_state_manager" if dialogue_relation is not None else "semantic_interpreter"
+    )
+    semantics["scene_contract"] = contract
+    return contract
+
+
 # Render-intent aliases for the ten languages offered by the web Settings page.
 # This is a local classifier aid only: the original user text is never changed.
 _MULTILINGUAL_RENDER_ALIASES = (
@@ -1728,7 +1942,7 @@ def _infer_april_ui_semantics(value: Any) -> dict[str, Any]:
         or bool(function_ids)
         or troubleshooting
         or (_UI_CONTROL_EXPLANATION_RE.search(low) and has_explicit_ui_target)
-        or _SITE_NAVIGATION_REQUEST_RE.search(low)
+        or (_SITE_NAVIGATION_REQUEST_RE.search(low) and has_explicit_ui_target)
         or any(term in low for term in ("метла", "скрепка", "микрофон", "язык интерфейса", "current plan"))
     )
     if not should_route:
@@ -2264,6 +2478,7 @@ def _infer_dialogue_act_profile(
     ]
     has_independent_payload = bool(meaningful_subjects or output_forms or signature.get("numeric_anchors"))
     short = len(tokens) <= 7
+    explicit_reframe = is_explicit_clarification_reframe(text)
 
     agreement_terms = {
         "да", "ага", "угу", "ок", "окей", "ладно", "хорошо", "верно", "точно",
@@ -2338,7 +2553,7 @@ def _infer_dialogue_act_profile(
     ))
     dissatisfaction = has_phrase(dissatisfaction_terms) or misunderstanding_reference
     revision_request = short and has_phrase(revision_terms)
-    correction = any(term in low for term in correction_terms) or dissatisfaction or revision_request or (
+    correction = explicit_reframe or any(term in low for term in correction_terms) or dissatisfaction or revision_request or (
         negation and bool(token_set & {"это", "то", "так", "другое", "имел", "имела", "виду"})
     )
     clarification = any(term in low for term in clarification_terms)
@@ -2354,9 +2569,11 @@ def _infer_dialogue_act_profile(
         and not joke_retraction
     )
     context_dependent_reaction = bool(
-        not own_topic_or_output
-        and not explicit_topic_introduction
-        and (
+        explicit_reframe
+        or (
+            not own_topic_or_output
+            and not explicit_topic_introduction
+            and (
             (acknowledgement and len(tokens) <= 4)
             or waiting_acknowledgement
             or gratitude
@@ -2367,6 +2584,7 @@ def _infer_dialogue_act_profile(
             or negation
             or correction
             or ((clarification or explanation_request) and short and not context_dependent_question)
+            )
         )
     )
 
@@ -2451,6 +2669,9 @@ def _infer_dialogue_act_profile(
             "deictic_reference": bool(has_deictic_reference),
             "has_independent_payload": bool(has_independent_payload),
             "misunderstanding_reference": bool(misunderstanding_reference),
+            "previous_answer_reference": bool(explicit_reframe or misunderstanding_reference),
+            "active_branch_repair": bool(explicit_reframe or (correction and not explicit_topic_introduction)),
+            "explicit_previous_answer_correction": bool(explicit_reframe),
             "joke_or_playful_retraction": bool(joke_retraction),
         },
     }
@@ -2492,7 +2713,14 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
         user_name_question = is_current_user_name_question(source)
         identity_topic = "APRIL_PROJECT_IDENTITY" if identity_question else ("CURRENT_USER_PROFILE" if user_name_question else "UNSPECIFIED")
         identity_reason = ("independent_april_project_identity_question" if identity_question else ("authenticated_user_name_question" if user_name_question else "bare_visual_command_needs_subject"))
+        identity_scene_contract = build_scene_intent_contract(
+            primary_intent="NEW_INFORMATION", direction="ANSWER_NEW_REQUEST",
+            dialogue_relation="NEW", topic_reference=identity_topic,
+            requires_memory=False, history_request=False, active_branch_repair=False,
+            site_navigation_request=False, request_text=source,
+        )
         return {
+            "scene_contract": identity_scene_contract,
             "schema": "april_request_semantics_v1", "method": "april_identity_isolated_v1",
             "primary_intent": "NEW_INFORMATION", "direction": "ANSWER_NEW_REQUEST",
             "time_scope": "UNSPECIFIED", "topic_reference": identity_topic,
@@ -2511,8 +2739,14 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
     low, tokens = _semantic_normalize(source)
     token_set = set(tokens)
     if not low:
+        empty_scene_contract = build_scene_intent_contract(
+            primary_intent="NEW_INFORMATION", direction="ANSWER_NEW_REQUEST",
+            dialogue_relation="NEW", topic_reference="UNSPECIFIED",
+            requires_memory=False, history_request=False, active_branch_repair=False,
+            site_navigation_request=False, request_text=source,
+        )
         return {
-            "schema": "april_request_semantics_v1", "method": "rules_fuzzy_lexical_v1",
+            "schema": "april_request_semantics_v1", "scene_contract": empty_scene_contract, "method": "rules_fuzzy_lexical_v1",
             "primary_intent": "NEW_INFORMATION", "direction": "ANSWER_NEW_REQUEST",
             "time_scope": "UNSPECIFIED", "topic_reference": "UNSPECIFIED",
             "requires_memory": False, "history_request": False, "search_scope": "CURRENT_DIALOGUE",
@@ -2815,17 +3049,33 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
 
     # UI navigation can mention “история диалога”, but it is not a request to retrieve prior conversation content.
     site_navigation_request = _is_site_navigation_request(source) or _is_feedback_control_help_request(source)
+    explicit_reframe = is_explicit_clarification_reframe(source)
+    active_site_repair = bool(
+        explicit_reframe
+        or (dialogue_act_profile.get("pragmatic_features") or {}).get("active_branch_repair")
+        or (dialogue_act_profile.get("pragmatic_features") or {}).get("previous_answer_reference")
+    )
     if site_navigation_request:
-        primary_intent = "NEW_INFORMATION"
-        direction = "ANSWER_NEW_REQUEST"
         topic_reference = "SITE_NAVIGATION"
-        time_scope = "UNSPECIFIED"
-        requires_memory = False
         history_request = False
-        search_scope = "CURRENT_DIALOGUE"
-        intent_score = 0
-        relation_hint = "NEW"
-        reason = "site_navigation_request_overrides_history_keyword"
+        if active_site_repair:
+            primary_intent = "TOPIC_CONTINUATION"
+            direction = "RESOLVE_AGAINST_RECENT_BRANCH"
+            time_scope = "ACTIVE_DIALOGUE"
+            requires_memory = True
+            search_scope = "TOPIC_OR_ACTIVE_CONTEXT"
+            intent_score = max(int(intent_score or 0), 3)
+            relation_hint = "CONTINUE"
+            reason = "site_navigation_clarification_preserves_active_dialogue"
+        else:
+            primary_intent = "NEW_INFORMATION"
+            direction = "ANSWER_NEW_REQUEST"
+            time_scope = "UNSPECIFIED"
+            requires_memory = False
+            search_scope = "CURRENT_DIALOGUE"
+            intent_score = 0
+            relation_hint = "NEW"
+            reason = "site_navigation_request_is_independent_task"
 
     # A compact feature vector makes routing inspectable; values are deterministic
     # feature activations, not neural embeddings or calibrated probabilities.
@@ -2848,6 +3098,8 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
         "future_reference": bool(temporal_future),
         "interrogative": bool(interrogative),
         "site_navigation_request": bool(site_navigation_request),
+        "active_branch_repair": bool(active_site_repair or (dialogue_act_profile.get("pragmatic_features") or {}).get("active_branch_repair")),
+        "previous_answer_reference": bool((dialogue_act_profile.get("pragmatic_features") or {}).get("previous_answer_reference")),
         "social_conversation_opener": bool(social_conversation_opener),
     }
     context_signature = _context_signature(source)
@@ -2864,8 +3116,16 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
         "avoid_cross_topic_injection": True,
         "coverage_policy": "recall_requested_history" if history_request else ("continue_uncovered_sections" if requires_memory and not explicit_topic_introduction else "answer_new_request"),
     }
+    scene_contract = build_scene_intent_contract(
+        primary_intent=primary_intent, direction=direction,
+        dialogue_relation=relation_hint, topic_reference=topic_reference,
+        requires_memory=requires_memory, history_request=history_request,
+        active_branch_repair=active_site_repair or bool((dialogue_act_profile.get("pragmatic_features") or {}).get("active_branch_repair")),
+        site_navigation_request=site_navigation_request, request_text=source,
+    )
     return {
         "schema": "april_request_semantics_v1",
+        "scene_contract": scene_contract,
         "method": "rules_fuzzy_lexical_v1",
         "primary_intent": primary_intent,
         "direction": direction,
@@ -2879,6 +3139,8 @@ def interpret_request_semantics(text: str) -> dict[str, Any]:
         "intent_score": int(intent_score),
         "speech_act": dialogue_act_profile.get("speech_act"),
         "communicative_act": dialogue_act_profile.get("communicative_act"),
+        "previous_answer_reference": bool((dialogue_act_profile.get("pragmatic_features") or {}).get("previous_answer_reference")),
+        "active_branch_repair": bool(active_site_repair or (dialogue_act_profile.get("pragmatic_features") or {}).get("active_branch_repair")),
         "pragmatic_intent": dialogue_act_profile.get("pragmatic_intent"),
         "message_function": dialogue_act_profile.get("message_function"),
         "pragmatic_features": dialogue_act_profile.get("pragmatic_features", {}),
