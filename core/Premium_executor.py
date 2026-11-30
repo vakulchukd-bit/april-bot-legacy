@@ -7819,9 +7819,8 @@ async def execute(
                 _title = _text(_row.get("screen_title") or _row.get("title"))
                 if _title:
                     _safe["screen_name_as_seen_by_user"] = _title[:180]
-                _route = _text(_row.get("route"))
-                if _route:
-                    _safe["page_link_path"] = _route[:180]
+                # Page routes remain in the IT Room's private lookup map. Do not
+                # copy them into model-facing human guidance or user-facing prose.
                 for _key, _public_key, _limit in (
                     ("appearance", "what_the_user_sees", 1800),
                     ("auth_state", "when_this_screen_appears", 180),
@@ -7891,7 +7890,7 @@ async def execute(
                 "reference_kind": "private_map_of_the_actual_April_user_interface",
                 "interface_knowledge_source_label": _text(_it_context.get("knowledge_source_label") or "Карта интерфейса April"),
                 "interface_knowledge_source_description": _text(_it_context.get("knowledge_source_description"))[:1200],
-                "user_facing_vocabulary_rule": "Describe actual website pages, cards, headings and controls as a person sees them. Do not call them rooms and do not expose internal Python module/component names.",
+                "user_facing_vocabulary_rule": "Explain the product function first, then its human-facing section name, where the user finds it, what happens when used and the expected result. Translate English UI labels into the user's language, retaining an original label only when it is visibly printed on the user's current screen and is needed to identify the control. Keep every internal route, query string and API endpoint in the private lookup map only.",
                 "visualization_requested_by_interpretation": _ui_visual_requested,
                 "visual_format_selected_by_interpretation": _ui_visual_mode or "text_only",
                 "screens_as_the_user_sees_them": _safe_screens,
@@ -7899,9 +7898,9 @@ async def execute(
                 "actual_visual_style": _global_visual_language,
                 "dynamic_values_policy": "Never copy personal names, April IDs, Google identities, balances, prices, credit quantities, timestamps or other account-specific values from old captures. Use neutral placeholders unless current authenticated server data supplies the value.",
                 "reconstruction_accuracy_policy": "Use internal screenshots only to read verified layout facts. Never reconstruct an unrequested screen or claim a generated image is a screenshot. Do not invent controls, routes or states. Low-resolution references do not provide pixel coordinates.",
-                "renderer_policy": "A screenshot means an authentic captured screen, never a generated imitation. If no exact public/current capture is available, do not call the image generator and say so. Generate an illustrative mockup only when the user explicitly asks for a mockup. Render a diagram only when Interpretation explicitly selected diagram; otherwise stay text-only. Private reference captures are never attached to the answer.",
+                "renderer_policy": "A screenshot means an authentic stored capture, never a generated imitation. For a concrete navigation explanation, the executor may attach a separately vetted, sanitized, readable stored capture as a GalleryBlock example. Label it as a reference, not the user's live screen. This reuse is not image generation and does not change Interpretation's authority to request new image/diagram generation. If no approved capture exists, explain with text. Generate an illustrative mockup only when the user explicitly asks for one. Render a diagram only when Interpretation explicitly selected diagram.",
                 "private_visual_reference_images_sent_to_model": int(_private_ui_reference_count),
-                "private_visual_reference_policy": "Any accompanying private reference image is supplied only so the model can read the actual layout. It is not a user attachment, not the current user's live screen, not an edit source, and never part of the answer SceneContract.",
+                "private_visual_reference_policy": "The private model-reference source stays separate and is never attached directly. A separately allow-listed sanitized copy may be included in GalleryBlock for user navigation guidance, provided the capture is readable, plan-compatible, and clearly labelled as an example. It is not an edit source or proof of the viewer's current live state.",
             }
             _it_context["premium_ui_visual_reconstruction"] = _ui_reconstruction_map
             _current_visual = interpretation.get("visual") if isinstance(interpretation.get("visual"), dict) else {}
@@ -7926,7 +7925,7 @@ async def execute(
                 if not any(marker in _text(_fragment).lower() for marker in _outdated_visual_guidance)
             ]
             _it_context["response_guidance"].append(
-                "PREMIUM USER-VISIBLE INTERFACE CONTRACT: Explain and reconstruct the interface as an ordinary signed-in user sees it. Use the exact visible page names, card headings, button labels, icon meanings, colors, relative positions and next states from the selected screen map. Do not mention implementation names, room IDs, Python modules, renderer names, internal screen IDs or control IDs in user-facing prose or visual labels; examples of internal-only names include C_IT_ROOM, C_ARTIFACT_CONTRACT, Premium_executor and settings_profile. Preserve a label such as CURRENT PLAN or APRIL · C_VIDEO WALLET only when it is literally visible in the interface. Internal captures are private reading maps, never answer attachments. Interpretation alone selects the output: image = close illustrative reconstruction; diagram = readable screen/interaction diagram; text only = no visual. Do not invent controls/routes or copy dynamic/private values from old captures."
+                "PREMIUM USER-VISIBLE INTERFACE CONTRACT: Explain the actual April function, not the website's internal navigation mechanics. Lead with what the function does; then name the user-facing section in the user's language, show where it is located, give ordered actions and describe the expected result. Use verified labels, screen landmarks, access conditions and current plan data. Translate English card/function labels into the user's language; preserve an English label only when it is visibly present on the user's current screen and is useful as an exact visual match. Never output internal URLs, relative route paths, query strings, API endpoints, module names, room IDs, renderer names, screen IDs or control IDs; examples include /settings, /space, /history, /api/v1/chat, C_IT_ROOM, Premium_executor and settings_profile. Routes remain private lookup data only. A separately vetted sanitized stored capture may be appended by the executor as a GalleryBlock reference example; clearly state that it is not the user's live screen. Reuse of that capture is not image generation. Interpretation alone authorizes new image/diagram generation. Do not invent controls, access states or copy dynamic/private values from old captures."
             )
             request.routing["premium_ui_visual_reconstruction"] = _ui_reconstruction_map
             _apr_timing_log(
@@ -8957,6 +8956,47 @@ async def execute(
             or _has_concrete_image_source(artifact)
         ]
 
+    _april_ui_reference_gallery = None
+    _april_ui_help_active = bool(
+        (interpretation.get("request_structure") or {}).get("site_navigation_help")
+        or request.routing.get("site_help_requested")
+        or (interpretation.get("intent") or {}).get("site_navigation_help")
+    )
+    if _april_ui_help_active:
+        try:
+            from blocks.C_IT_ROOM import (
+                build_april_ui_reference_gallery as _build_april_ui_reference_gallery,
+                sanitize_april_ui_user_payload as _sanitize_april_ui_user_payload,
+                sanitize_april_ui_user_text as _sanitize_april_ui_user_text,
+                _site_full_interface_overview_requested as _site_full_interface_overview_requested,
+            )
+            _ui_language = str(display_language or "ru")
+            # Translate visible feature labels and strip technical page paths from
+            # the answer and every user-facing block. The private route atlas stays intact.
+            answer = _sanitize_april_ui_user_text(answer, _ui_language)
+            raw["answer"] = answer
+            raw["content"] = _sanitize_april_ui_user_text(raw.get("content") or answer, _ui_language)
+            raw["summary"] = _sanitize_april_ui_user_text(raw.get("summary") or answer[:180], _ui_language)
+            raw_blocks = _sanitize_april_ui_user_payload(raw_blocks, _ui_language)
+            raw_artifacts = _sanitize_april_ui_user_payload(raw_artifacts, _ui_language)
+            _gallery_query = str(request.conversation.get("current_request") or current_text or "")
+            _gallery_request = {
+                "query": _gallery_query,
+                "authenticated_plan": "premium",  # This executor is entered only after Premium entitlement is resolved.
+                "constraints": {"display_language": _ui_language},
+                "intent": request.intent,
+                "routing": request.routing,
+            }
+            _gallery_limit = 4 if _site_full_interface_overview_requested(_gallery_query) else 2
+            _april_ui_reference_gallery = _build_april_ui_reference_gallery(
+                _gallery_request, max_images=_gallery_limit
+            )
+        except Exception as _april_ui_delivery_error:
+            _apr_timing_log(
+                "premium_it_room_reference_gallery_unavailable", None,
+                error=type(_april_ui_delivery_error).__name__,
+            )
+
     packaged = package_provider_response(
         answer=answer,
         content=_text(raw.get("content") or answer),
@@ -8965,9 +9005,9 @@ async def execute(
         artifacts=raw_artifacts,
     )
 
-    # Attach an already-existing IT ROOM screenshot as a normal image renderer
-    # inside the same canonical SceneContract. This is deliberately separate
-    # from image_result/image_pending, so C_APRIL_IMAGES_GENERATOR is not called.
+    # The stored sanitized reference gallery is appended after the strict visual
+    # renderer filter. It is an approved product-help reference, not model-generated
+    # output, so a text-only navigation interpretation can still display it.
     _apr_timing_log("response_package_ready", response_package_started, answer_chars=len(answer),
         raw_render_blocks=len(raw_blocks), raw_artifacts=len(raw_artifacts),
         packaged_blocks=len(packaged.get("render_blocks") or []), packaged_artifacts=len(packaged.get("artifacts") or []))
@@ -9892,6 +9932,21 @@ async def execute(
         current_request=_render_request_text,
     )
     normalized_blocks = _apply_presentation_sequence(normalized_blocks, answer, presentation_sequence)
+    if isinstance(_april_ui_reference_gallery, dict):
+        _existing_gallery_sources = {
+            str((block.get("payload") or {}).get("source_kind") or "")
+            for block in normalized_blocks if isinstance(block, dict) and isinstance(block.get("payload"), dict)
+        }
+        if "sanitized_april_ui_reference" not in _existing_gallery_sources:
+            normalized_blocks.append(_april_ui_reference_gallery)
+            _apr_timing_log(
+                "premium_it_room_reference_gallery_attached", None,
+                image_count=len((_april_ui_reference_gallery.get("payload") or {}).get("images") or []),
+                renderer="GalleryBlock",
+                source="allow_listed_sanitized_it_room_capture",
+                image_generation_called=False,
+                live_screen_claim=False,
+            )
     response = MachineResponse(
         answer=answer,
         content=_text(packaged.get("content") or answer),
