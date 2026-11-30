@@ -6,6 +6,7 @@ found in the companion April Web archive and never performs user actions.
 from __future__ import annotations
 
 from typing import Any, Dict, List
+import base64
 import json
 import re
 from pathlib import Path
@@ -2116,7 +2117,12 @@ APRIL_INTERNAL_ARCHITECTURE_DIRECTORY = {
 
 
 APRIL_WEB_AUDIT_INDEX = {
+    "audited_on": "2026-11-30",
+    "source_archive": "aprill-web-main",
     "source_commit": "982432f9f5e61b3ba236d1ebb18e7ba0029c2a67",
+    "well_known_route_handlers": [
+        {"path": "/.well-known/assetlinks.json", "handler": "app/.well-known/assetlinks.json/route.ts", "purpose": "Android application association manifest; not a user-facing page or API control."}
+    ],
     "audited_page_routes": [
         {"path":"/", "page":"app/page.tsx", "audience":"authenticated user", "purpose":"chat composer, profile/header actions, attachment/voice, feedback, render blocks"},
         {"path":"/settings", "page":"app/settings/page.tsx", "audience":"authenticated user", "purpose":"account identity, ids, name, language, plan, payment, support entry, logout, delete"},
@@ -2141,9 +2147,10 @@ APRIL_WEB_AUDIT_INDEX = {
         {"name":"GalleryBlock", "file":"app/Component/renderers/GalleryBlock.tsx", "controls":["fullscreen image", "close fullscreen", "download/share menu"]},
         {"name":"GraphBlock", "file":"app/Component/renderers/GraphBlock.tsx", "controls":["zoom", "camera angles", "reset", "wave pause/resume", "line-data toggle", "download/share menu"]},
         {"name":"LinkCard", "file":"app/Component/renderers/LinkCard.tsx", "controls":["open verified external link", "download/share menu when available"]},
+        {"name":"VideoBlock", "file":"app/Component/renderers/VideoBlock.tsx", "controls":["native video playback", "play/pause and seek controls", "download/share menu", "owner-bound MP4 asset validation"]},
     ],
     "api_route_handlers": ["/api/account/delete", "/api/auth/[...nextauth]", "/api/chat", "/api/community", "/api/content-report", "/api/diagnostics/client", "/api/export/table", "/api/subscription", "/api/users/find-or-create"],
-    "code_inventory": {"typescript_tsx_files": 48, "page_routes": 13, "api_route_handlers": 9, "renderer_component_files": 9, "renderer_groups_in_catalog": 8},
+    "code_inventory": {"typescript_tsx_files": 49, "page_routes": 13, "api_route_handlers": 9, "well_known_route_handlers": 1, "renderer_component_files": 10, "renderer_groups_in_catalog": 9},
     "audit_limits": [
         "Source code and all checked page/component handlers are audited; production URLs, live entitlement and deployed build have not been accessed.",
         "The archive does not contain a complete screenshot set. A flowchart is a source-derived route/control map, not a screenshot, full screen design or pixel-accurate mockup. The production URL was inaccessible to the audit environment.",
@@ -4463,25 +4470,26 @@ APRIL_IT_ROOM_REMOTE_CONFIG = {
         "APRIL_IT_ROOM_PLAN_SOURCE",
     ],
     "integration_status": "local knowledge and visual evidence registry updated; remote HTTP client/server is still not provisioned by this module",
-    "screenshot_assets": "Privacy-sanitized captures in blocks/assets/it_room/screenshots/ are private visual references for the assistant. They are not user-facing downloads, answer attachments or public screenshot URLs.",
+    "screenshot_assets": "Original captures in blocks/assets/it_room/screenshots/ are private model references, not public URLs or direct attachments. For a concrete navigation answer, the executor may expose only a separately validated, allow-listed sanitized copy through GalleryBlock, labelled as a saved example rather than the user’s live screen.",
     "plan_source_requirement": "The caller must populate routing.authenticated_plan from a server-verified entitlement before requesting a personalized guide. Do not trust a dataclass default value.",
-    "screenshot_requirement": "Resolve a selected asset only as private reading context for verified visible labels and layout. Never return private reference PNGs. Default to concise user-facing text. Render a screen/navigation diagram only when the current Interpretation explicitly selects diagram. Generate an illustrative UI mockup only when the user explicitly asks for a mockup. A request for a screenshot must never trigger synthetic image generation: show only a genuine current/user-supplied capture when one is actually available; otherwise say that no real capture is available and explain the verified path in words.",
+    "screenshot_requirement": "Keep the original source PNG private. For a concrete navigation answer, a separate allow-listed, sanitized and readable copy may be displayed in GalleryBlock as a saved reference example when the screen matches the request and is eligible for the authenticated plan. Never call it the user’s current/live screen and never annotate it. A screenshot request must not trigger synthetic image generation. If no eligible stored reference exists, explain the verified path in text. Render a diagram only when Interpretation explicitly selects diagram; generate a mockup only on an explicit mockup request.",
 }
 
 APRIL_WEB_VISUAL_GUIDE = {
     "schema": "april.web_visual_guide.v1",
-    "purpose": "Understand the real April interface from private reading references and verified visible-control descriptions. Explain it in ordinary user language. Use text by default, a screen/navigation diagram only when Interpretation explicitly selects diagram, and an illustrative screen mockup only on the user's explicit request for a mockup. Never synthesize an image in response to a request for a real screenshot.",
-    "reference_policy": "Internal screenshots and screen captures are reading references only. They are not answer attachments, not proof of the user's current account state and not permission to copy old personal/dynamic values.",
+    "purpose": "Understand the real April interface from private reading references and verified visible-control descriptions. Explain it in ordinary user language. Use text plus a matching sanitized GalleryBlock reference when it materially helps navigation; use a diagram only when Interpretation explicitly selects diagram, and an illustrative mockup only on an explicit mockup request. Never synthesize an image in response to a request for a real screenshot.",
+    "reference_policy": "Original screenshots are private reading references and are never attached directly. A separately vetted sanitized copy may be shown only through GalleryBlock as a clearly labelled saved example; it is not proof of the user's current account state and grants no permission to copy old personal/dynamic values.",
     "modes": {
-        "text_only": "Explain the actual visible page/control in clear user language; do not create a visual block.",
+        "text_only": "Explain the actual visible page/control in clear user language. For a concrete navigation request, the executor may separately add a matching sanitized reference gallery; this is not generated imagery.",
         "illustrative_screen": "Only when the user explicitly asks for an illustrative UI mockup, reconstruct the selected visible layout from verified landmarks and labels. Mark it clearly as an illustration, never as a live screenshot. An image output flag alone is not sufficient for a UI mockup.",
         "screen_diagram": "When Interpretation selects diagram, show the actual page/card/control structure or the ordered path between controls using readable labels and relationships, not internal module names.",
-        "authentic_screenshot": "Only a current screenshot explicitly supplied by the user or captured from the authorized live build may be shown or annotated. A private IT Room reference image is never itself a user deliverable."
+        "reference_gallery": "A matching sanitized IT Room capture may be shown as a saved example through GalleryBlock. Label it as a reference, not the current screen; never annotate it or infer live account state.",
+        "authentic_screenshot": "Only a current screenshot explicitly supplied by the user or captured from the authorized live build may be annotated as the user’s actual screen. A stored reference gallery image is not a live capture."
     },
     "annotation_rules": [
         "Identify one exact target control and its parent screen before marking it.",
-        "Read APRIL_UI_VISUAL_EVIDENCE assets privately to understand page structure, card order, colors, spacing, visible words and visual hierarchy. Do not attach these internal assets to the answer.",
-        "Use the selected screen's verified visible title, exact labels, relative positions and action descriptions to explain the interface. Do not create a screen image unless the user explicitly requested an illustrative mockup.",
+        "Read original APRIL_UI_VISUAL_EVIDENCE assets privately to understand page structure, card order, colors, spacing, visible words and visual hierarchy. Never attach an original source PNG; a separate allow-listed sanitized copy may be used only in the vetted GalleryBlock reference path.",
+        "Use the selected screen's verified visible title, exact labels, relative positions and action descriptions to explain the interface. Do not generate a new screen image unless the user explicitly requested an illustrative mockup; a matching stored capture may be reused only through the vetted GalleryBlock reference path.",
         "Do not include internal component names, room IDs, screen IDs, control IDs, Python module names or API implementation labels in generated visuals or normal user-facing explanations.",
         "For an illustrative screen, reproduce the visible structure and labels closely while replacing personal and dynamic values with neutral placeholders; label it as illustrative.",
         "For exact arrows/circles, require a current user-supplied or authorized live screenshot with actual geometry; never estimate pixel coordinates from internal low-resolution references.",
@@ -4691,24 +4699,47 @@ def select_april_ui_visual_evidence(query: str, plan: str = "unknown", limit: in
         row = json.loads(json.dumps(record, ensure_ascii=False))
         row["viewer_plan"] = safe_plan
         row["plan_confirmation_required"] = safe_plan == "unknown"
-        # Every stored capture is an internal visual map, never an image to
-        # annotate or deliver. Pixel-level marking requires a current user/live capture.
+        # The model's private vision input and a user-facing reference gallery are
+        # separate channels. A real sanitized capture may be shown as an example,
+        # but is never an edit source and never proves the viewer's live state.
         row["annotation_allowed"] = False
         row["private_visual_reference_only"] = True
+        row["gallery_delivery_allowed"] = False
+        row["gallery_delivery_reason"] = "No approved, readable capture has been resolved."
         captured_plan = str(row.get("captured_viewer_plan", "")).lower()
         if row.get("screenshot_asset_ref"):
             if safe_plan == "free" and captured_plan == "premium":
                 row["screenshot_use"] = (
-                    "Private layout reference only. Read common page structure and labels, but do not copy the captured Premium state into a Free user's reconstruction. Never display or attach this PNG."
+                    "Private model reference. Do not copy Premium-only state into a Free answer. A separate gallery may show only a capture explicitly marked eligible for the current plan."
                 )
             elif safe_plan == "unknown" and captured_plan in {"free", "premium"}:
                 row["screenshot_use"] = (
-                    "Private layout reference only. Do not infer the viewer's plan or account state from this capture. Never display or attach this PNG."
+                    "Private model reference. Do not infer the viewer's plan or account state. Any user-visible gallery must identify this as an example and state the plan condition."
                 )
             else:
                 row["screenshot_use"] = (
-                    "Private layout-reading reference only: use to understand real card order, labels, colors and relative placement. Never display, attach, edit or deliver this PNG."
+                    "Private model reference for labels and relative placement. A separate vetted copy may be shown as a reference example; never annotate it or claim it is the live screen."
                 )
+            _resolved_for_gallery = resolve_april_ui_screenshot(row.get("screenshot_asset_ref", ""))
+            _manifest_for_gallery = next((
+                item for item in APRIL_UI_VISUAL_EVIDENCE.get("asset_manifest", [])
+                if str(item.get("asset_id")) == str(row.get("screenshot_asset_ref"))
+            ), {})
+            _resolution_for_gallery = _resolved_for_gallery.get("resolution") or _manifest_for_gallery.get("resolution") or []
+            _width_for_gallery = int(_resolution_for_gallery[0]) if isinstance(_resolution_for_gallery, (list, tuple)) and _resolution_for_gallery else 0
+            _quality_for_gallery = str(row.get("capture_quality") or "").lower()
+            _gallery_eligible = bool(
+                _resolved_for_gallery.get("exists")
+                and _width_for_gallery >= 260
+                and not bool(_manifest_for_gallery.get("display_only"))
+                and _quality_for_gallery not in {"low_resolution_display_only", "display_only", "unusable"}
+            )
+            row["gallery_delivery_allowed"] = _gallery_eligible
+            row["gallery_delivery_reason"] = (
+                "Sanitized reference capture passed the local asset and readability checks."
+                if _gallery_eligible else
+                "Capture is missing, too narrow, or explicitly marked display-only; use written interface landmarks instead."
+            )
         else:
             row["screenshot_use"] = (
                 "No internal image is installed for this screen. Use the verified written layout map; never invent exact pixel positions."
@@ -4800,7 +4831,17 @@ def select_april_web_interface_guide(machine_request: Any, limit: int = 8, query
         if _score >= 4 and _score >= _top_control_score - 0.5 and _row_screen and not _row_screen.startswith("render.") and _row_screen not in high_confidence_screens:
             high_confidence_screens.append(_row_screen)
     if high_confidence_screens:
-        selected_ids = high_confidence_screens[:3]
+        if selected_ids:
+            # A strong match on a generic chat control (for example, the
+            # assistant-response share action) must not replace an already
+            # resolved destination such as Community or Dialogue History.
+            # Keep the semantic page target first and append only controls that
+            # belong to that same destination.
+            matching_high_confidence = [screen_id for screen_id in high_confidence_screens if screen_id in selected_ids]
+            if matching_high_confidence:
+                selected_ids = list(dict.fromkeys(matching_high_confidence + selected_ids))[:3]
+        else:
+            selected_ids = high_confidence_screens[:3]
     elif not selected_ids:
         selected_ids = list(dict.fromkeys(row.get("screen_id") for _, row in ranked_controls[:3] if row.get("screen_id")))
     route_screens = APRIL_WEB_INTERFACE_ATLAS["route_screens"]
@@ -4910,11 +4951,16 @@ APRIL_UI_VISUAL_EVIDENCE = {
     "observed_on": "2026-11-27",
     "source": "User-supplied current mobile screenshots in this conversation, checked against the uploaded aprill-web-main source snapshot.",
     "asset_delivery": {
-        "status": "private_internal_visual_references",
+        "status": "sanitized_reference_gallery_enabled",
         "relative_directory": "blocks/assets/it_room/screenshots/",
-        "resolution_rule": "Resolve screenshot_asset_ref with resolve_april_ui_screenshot(asset_id). The local PNG is supplied only as private vision context so the assistant can read page composition, card order, labels and visual style. Never attach it to the user's answer, gallery, output assets or scene contract. No public URL or environment variable is needed.",
-        "no_environment_variable_yet": "Do not add or populate a screenshot URL environment variable until the asset hosting path exists and has been tested.",
-        "privacy": "Only sanitized copies belong in the IT ROOM store. Never deploy the original screenshots containing personal identifiers, names, email addresses, private messages, saved locations, wallet balances or account-specific transaction history.",
+        "resolution_rule": (
+            "Resolve screenshot_asset_ref with resolve_april_ui_screenshot(asset_id). The original local PNG remains a private layout-reading source for the model. "
+            "Separately, build_april_ui_reference_gallery may expose only an allow-listed, sanitized reference capture through a normal GalleryBlock when it directly helps a concrete UI-navigation answer. "
+            "The gallery must label the image as an example/reference, obey the verified Free/Premium screen eligibility, validate PNG signature/dimensions/size, and never use captures narrower than 260 px or marked display-only. "
+            "Do not use these captures for pixel-accurate arrows or claim they are the user's live screen. No public URL or environment variable is required."
+        ),
+        "no_environment_variable_yet": "Do not add or populate a screenshot URL environment variable: the gallery is built from the sanitized local asset and a data URI, not an unverified public URL.",
+        "privacy": "Only sanitized copies belong in the IT ROOM store. Never deploy or display original screenshots containing personal identifiers, names, email addresses, private messages, saved locations, wallet balances or account-specific transaction history. Recheck any newly added capture before allow-listing it.",
     },
     "global_visual_language": {
         "theme": "dark mobile-first interface",
@@ -5340,11 +5386,12 @@ APRIL_UI_VISUAL_EVIDENCE = {
 
 
 def resolve_april_ui_screenshot(asset_id: str, project_root: Any = None) -> Dict[str, Any]:
-    """Resolve a sanitized IT Room capture for private model vision context.
+    """Resolve an allow-listed sanitized IT Room capture.
 
-    The returned local path is for reading the interface layout only. It must not
-    be attached to an answer, used as an edit source, or saved as a user asset.
-    No public URL is created. If missing, the caller uses the written interface map.
+    The local file is primarily a private model reference. A separate, explicit
+    gallery builder may expose a vetted copy as a clearly labelled example; it
+    never authorizes pixel annotation, image editing, or claims about the viewer's
+    live screen. No public URL is created.
     """
     wanted = str(asset_id or "").strip()
     asset = next(
@@ -5391,7 +5438,7 @@ def resolve_april_ui_screenshot(asset_id: str, project_root: Any = None) -> Dict
                 "route": asset.get("route"),
                 "plan": asset.get("plan"),
                 "resolution": asset.get("resolution"),
-                "use_note": "Private internal visual reference only; never attach to a user answer.",
+                "use_note": "Sanitized local capture; user-visible delivery is allowed only through the vetted reference-gallery builder.",
             }
 
         if not asset_dir.is_dir():
@@ -5439,7 +5486,7 @@ def resolve_april_ui_screenshot(asset_id: str, project_root: Any = None) -> Dict
                 "resolution": actual_resolution,
                 "filename_variant": alternative_path.name,
                 "resolution_method": "canonical_name_with_unique_numbered_suffix",
-                "use_note": "Private internal visual reference only; never attach to a user answer.",
+                "use_note": "Sanitized local capture; user-visible delivery is allowed only through the vetted reference-gallery builder.",
             }
 
     return {
@@ -5451,6 +5498,462 @@ def resolve_april_ui_screenshot(asset_id: str, project_root: Any = None) -> Dict
         "route": asset.get("route"),
         "plan": asset.get("plan"),
         "resolution": asset.get("resolution"),
+    }
+
+
+def _april_ui_internal_route_pattern() -> re.Pattern[str]:
+    """Match local April Web page/API routes, never full external URLs."""
+    return re.compile(
+        r"(?<![A-Za-z0-9:/])/(?:"
+        r"settings|history|space(?:/direct/(?:\[[^\]]+\]|[^\s)\]]+))?|"
+        r"insights(?:\?room=support)?|aprill|memory|tools|account-deletion|"
+        r"privacy-policy|terms-of-service|Admin-profile|api(?:/[^\s)\]]*)?"
+        r")(?:\?[^\s)\]]*)?",
+        re.IGNORECASE,
+    )
+
+
+def _localize_april_ui_label(value: str, language: str = "ru") -> str:
+    text = str(value or "")
+    lang = (language or "ru").lower().split("-")[0]
+    if lang not in {"ru", "uk"}:
+        return text
+    phrases = {
+        "ru": [
+            ("APRIL · C_VIDEO WALLET", "карточка видеокошелька"),
+            ("Help & Information", "Справка и информация"),
+            ("Profile and Settings", "Личный кабинет и настройки"),
+            ("Settings and profile", "Профиль и настройки"),
+            ("Your profile", "Личный кабинет"),
+            ("CURRENT PLAN", "Текущий тариф"),
+            ("Plans & Payments", "Тарифы и оплата"),
+            ("Continue this dialogue", "Продолжить этот диалог"),
+            ("Dialogue History", "История диалогов"),
+            ("Dialog History", "История диалогов"),
+            ("History", "История диалогов"),
+            ("Contact Support", "Техническая поддержка"),
+            ("Help Center", "Центр помощи"),
+            ("Private chat", "Личный диалог"),
+            ("Personal profile", "Личный профиль сообщества"),
+            ("Invite a friend", "Пригласить друга"),
+            ("Video Wallet", "Видеокошелёк"),
+            ("Delete account", "Удаление аккаунта"),
+            ("Community", "Сообщество"),
+            ("Settings", "Настройки"),
+            ("Google sign-in", "Вход через Google"),
+            ("Welcome to April", "Добро пожаловать в April"),
+            ("Attach a file", "Прикрепить файл"),
+            ("Send to support", "Отправить в поддержку"),
+            ("Describe the issue…", "Опишите проблему…"),
+            ("Back to profile", "Вернуться в личный кабинет"),
+            ("USER / Name in chat space", "Блок имени в профиле"),
+            ("Main April chat", "Основной чат April"),
+        ],
+        "uk": [
+            ("APRIL · C_VIDEO WALLET", "картка відеогаманця"),
+            ("Help & Information", "Довідка та інформація"),
+            ("Profile and Settings", "Особистий кабінет і налаштування"),
+            ("Settings and profile", "Профіль і налаштування"),
+            ("Your profile", "Особистий кабінет"),
+            ("CURRENT PLAN", "Поточний тариф"),
+            ("Plans & Payments", "Тарифи й оплата"),
+            ("Continue this dialogue", "Продовжити цей діалог"),
+            ("Dialogue History", "Історія діалогів"),
+            ("Dialog History", "Історія діалогів"),
+            ("History", "Історія діалогів"),
+            ("Contact Support", "Технічна підтримка"),
+            ("Help Center", "Центр допомоги"),
+            ("Private chat", "Особистий діалог"),
+            ("Personal profile", "Особистий профіль спільноти"),
+            ("Invite a friend", "Запросити друга"),
+            ("Video Wallet", "Відеогаманець"),
+            ("Delete account", "Видалення акаунта"),
+            ("Community", "Спільнота"),
+            ("Settings", "Налаштування"),
+            ("Google sign-in", "Вхід через Google"),
+            ("Welcome to April", "Ласкаво просимо до April"),
+            ("Attach a file", "Додати файл"),
+            ("Send to support", "Надіслати до підтримки"),
+            ("Describe the issue…", "Опишіть проблему…"),
+            ("Back to profile", "Повернутися до особистого кабінету"),
+            ("USER / Name in chat space", "Блок імені в профілі"),
+            ("Main April chat", "Основний чат April"),
+        ],
+    }
+    for source, target in phrases[lang]:
+        text = re.sub(re.escape(source), target, text, flags=re.IGNORECASE)
+    return text
+
+
+def sanitize_april_ui_user_text(value: Any, language: str = "ru") -> Any:
+    """Convert technical route references into human-facing function names.
+
+    The route remains in IT Room's internal map for lookup. It is not repeated in
+    ordinary user-facing UI instructions or as a markdown link.
+    """
+    if not isinstance(value, str) or not value:
+        return value
+    text = value
+    # Turn local Markdown links into their visible feature name, not a route.
+    text = re.sub(
+        r"\[([^\]]{1,180})\]\((/(?:settings|history|space(?:/direct/[^)]*)?|insights(?:\?room=support)?|aprill|memory|tools|account-deletion|privacy-policy|terms-of-service|Admin-profile|api(?:/[^)]*)?))\)",
+        lambda match: _localize_april_ui_label(match.group(1), language),
+        text,
+        flags=re.IGNORECASE,
+    )
+    # Root is the main chat and is not a useful link in a how-to response either.
+    text = re.sub(r"\[([^\]]{1,180})\]\(/\)", lambda match: _localize_april_ui_label(match.group(1), language), text)
+
+    def _route_display_name(route: str, lang: str) -> str:
+        route_low = str(route or "").split("?", 1)[0].rstrip("/").lower()
+        if route_low.startswith("/space/direct/"):
+            key = "direct"
+        else:
+            key = {
+                "/settings": "settings", "/space": "community", "/history": "history",
+                "/insights": "support", "/aprill": "chat", "/memory": "memory",
+                "/tools": "tools", "/account-deletion": "delete",
+                "/privacy-policy": "privacy", "/terms-of-service": "terms",
+                "/admin-profile": "admin",
+            }.get(route_low, "")
+        labels = {
+            "ru": {
+                "settings": "личный кабинет", "community": "сообщество", "history": "история диалогов",
+                "support": "техническая поддержка", "chat": "основной чат April", "memory": "раздел памяти",
+                "tools": "инструменты", "delete": "удаление аккаунта", "privacy": "политика конфиденциальности",
+                "terms": "условия использования", "admin": "панель администратора", "direct": "личный диалог",
+            },
+            "uk": {
+                "settings": "особистий кабінет", "community": "спільнота", "history": "історія діалогів",
+                "support": "технічна підтримка", "chat": "основний чат April", "memory": "розділ пам’яті",
+                "tools": "інструменти", "delete": "видалення акаунта", "privacy": "політика конфіденційності",
+                "terms": "умови використання", "admin": "панель адміністратора", "direct": "особистий діалог",
+            },
+            "en": {
+                "settings": "your profile", "community": "Community", "history": "dialogue history",
+                "support": "technical support", "chat": "the main April chat", "memory": "the memory section",
+                "tools": "tools", "delete": "account deletion", "privacy": "the privacy policy",
+                "terms": "the terms of service", "admin": "the admin panel", "direct": "a private dialogue",
+            },
+        }
+        return labels.get(lang, labels["en"]).get(key, "")
+
+    lang = (language or "ru").lower().split("-")[0]
+    if lang == "ua":
+        lang = "uk"
+    route_pattern = _april_ui_internal_route_pattern()
+
+    def _route_locative(route: str, lang: str) -> str:
+        route_low = str(route or "").split("?", 1)[0].rstrip("/").lower()
+        if route_low.startswith("/space/direct/"):
+            key = "direct"
+        else:
+            key = {
+                "/settings": "settings", "/space": "community", "/history": "history",
+                "/insights": "support", "/aprill": "help", "/memory": "memory",
+                "/tools": "tools", "/account-deletion": "delete",
+                "/privacy-policy": "privacy", "/terms-of-service": "terms",
+            }.get(route_low, "")
+        forms = {
+            "ru": {
+                "settings": "личном кабинете", "community": "разделе «Сообщество»",
+                "history": "истории диалогов", "support": "разделе технической поддержки",
+                "help": "разделе справки", "memory": "разделе памяти", "tools": "разделе инструментов",
+                "delete": "разделе удаления аккаунта", "privacy": "политике конфиденциальности",
+                "terms": "условиях использования", "direct": "личном диалоге",
+            },
+            "uk": {
+                "settings": "особистому кабінеті", "community": "розділі «Спільнота»",
+                "history": "історії діалогів", "support": "розділі технічної підтримки",
+                "help": "розділі довідки", "memory": "розділі пам’яті", "tools": "розділі інструментів",
+                "delete": "розділі видалення акаунта", "privacy": "політиці конфіденційності",
+                "terms": "умовах використання", "direct": "особистому діалозі",
+            },
+            "en": {
+                "settings": "your profile", "community": "the Community section",
+                "history": "dialogue history", "support": "the support section",
+                "help": "the help section", "memory": "the memory section", "tools": "the tools section",
+                "delete": "the account deletion section", "privacy": "the privacy policy",
+                "terms": "the terms of service", "direct": "the private dialogue",
+            },
+        }
+        return forms.get(lang, forms["en"]).get(key, "")
+
+    # Rewrite common location phrasing before replacing a bare path, so a
+    # sentence like "Страница находится на /space" remains grammatical.
+    location_route_re = re.compile(
+        r"(?P<subject>\b(?:страниц\w*|раздел\w*|экран\w*|page|section|screen)\s+"
+        r"(?:находится|расположен\w*|доступен|доступна|is\s+located|is\s+available)\s+)"
+        r"(?:на|в|по\s+адресу|at|in)\s*(?P<route>" + route_pattern.pattern + r")",
+        re.IGNORECASE,
+    )
+    def _replace_location_route(match: re.Match[str]) -> str:
+        locative = _route_locative(match.group("route"), lang)
+        if not locative:
+            return ""
+        prep = "in " if lang not in {"ru", "uk"} else ("в " if lang == "ru" else "у ")
+        return match.group("subject") + prep + locative
+
+    text = location_route_re.sub(_replace_location_route, text)
+    action_route_re = re.compile(
+        r"\b(перейдите|перейти|зайдите|зайти|откройте|открыть|перейдіть|перейти|зайдіть|зайти|відкрийте|відкрити|open|go to)"
+        r"\s+(?:(?:на|в|по|до|у)\s+)?(" + route_pattern.pattern + r")",
+        re.IGNORECASE,
+    )
+
+    def _replace_navigation_action(match: re.Match[str]) -> str:
+        verb = match.group(1).lower()
+        route = match.group(2)
+        name = _route_display_name(route, lang)
+        if not name:
+            return ""
+        if lang == "uk":
+            return f"Відкрийте розділ «{name}»" if name not in {"особистий кабінет", "спільнота", "технічна підтримка"} else f"Відкрийте {name}"
+        if lang == "ru":
+            if name in {"личный кабинет", "сообщество", "техническая поддержка", "личный диалог", "основной чат April"}:
+                result = f"Откройте {name}"
+            else:
+                result = f"Откройте раздел «{name}»"
+        elif lang == "uk":
+            result = f"Відкрийте розділ «{name}»"
+        else:
+            result = f"Open {name}"
+        # Keep ordinary sentence flow after commas/semicolons.
+        if match.start() > 0 and text[match.start() - 1:match.start()] not in {".", "!", "?", "\n"}:
+            result = result[:1].lower() + result[1:]
+        return result
+
+    # Convert action + internal route into an actual feature instruction instead
+    # of leaving technical paths or an orphaned preposition in the sentence.
+    text = action_route_re.sub(_replace_navigation_action, text)
+
+    # Replace any remaining known route with a human feature name. API paths are
+    # implementation details and are removed rather than described as navigation.
+    def _replace_remaining_route(match: re.Match[str]) -> str:
+        route = match.group(0)
+        if route.lower().startswith("/api"):
+            return ""
+        return _route_display_name(route, lang)
+
+    # Protect full external URLs so a path segment such as "/settings" is never
+    # rewritten as April UI prose.
+    protected_urls: list[str] = []
+    def _protect_url(match: re.Match[str]) -> str:
+        protected_urls.append(match.group(0))
+        return f"__APRIL_EXTERNAL_URL_{len(protected_urls) - 1}__"
+    text = re.sub(r"(?:https?://|www\.)[^\s<>]+", _protect_url, text, flags=re.IGNORECASE)
+    text = route_pattern.sub(_replace_remaining_route, text)
+    # Remove a now-empty technical clause such as "Request goes through /api/...".
+    text = re.sub(
+        r"\b(?:запрос|сообщение|данные)\s+(?:ид[её]т|отправляется|переда[её]тся)\s+(?:через|на|в)\s*(?=[,.;!?]|$)",
+        "", text, flags=re.IGNORECASE,
+    )
+    text = re.sub(r"\b(?:через|на|в|по)\s*(?=[,.;!?]|$)", "", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bличный кабинет\s+для\s+(?:профиля|аккаунта)\b", "личный кабинет", text, flags=re.IGNORECASE)
+    text = re.sub(r"\bстраница профиля\s*[—–-]\s*личный кабинет\b", "личный кабинет", text, flags=re.IGNORECASE)
+    text = _localize_april_ui_label(text, language)
+    # The source catalogue may list both the literal English label and its
+    # translation (for example, "Community / Сообщество"). Avoid repeating the
+    # same localized function name after translation.
+    duplicate_pairs = (
+        "Сообщество", "Личный кабинет", "Текущий тариф", "История диалогов",
+        "Техническая поддержка", "Личный диалог", "Справка и информация",
+        "Видеокошелёк", "Налаштування", "Спільнота", "Особистий кабінет",
+        "Поточний тариф", "Історія діалогів", "Технічна підтримка",
+        "Особистий діалог", "Довідка та інформація", "Відеогаманець",
+    )
+    for _label in duplicate_pairs:
+        text = re.sub(rf"(?<!\w){re.escape(_label)}\s*/\s*{re.escape(_label)}(?!\w)", _label, text, flags=re.IGNORECASE)
+    for _url_index, _url_value in enumerate(protected_urls):
+        text = text.replace(f"__APRIL_EXTERNAL_URL_{_url_index}__", _url_value)
+    # Clean empty brackets/parentheses left by route-only fragments.
+    text = re.sub(r"\(\s*\)", "", text)
+    text = re.sub(r"\s+([,.;:!?])", r"\1", text)
+    text = re.sub(r"[ \t]{2,}", " ", text)
+    text = re.sub(r"\n[ \t]+", "\n", text)
+    text = re.sub(r"(?:\n\s*){3,}", "\n\n", text)
+    return text.strip()
+
+
+def sanitize_april_ui_user_payload(value: Any, language: str = "ru") -> Any:
+    """Sanitize only the user-visible response copy/blocks, not internal maps."""
+    if isinstance(value, list):
+        return [sanitize_april_ui_user_payload(item, language) for item in value]
+    if isinstance(value, dict):
+        result: Dict[str, Any] = {}
+        for key, item in value.items():
+            key_low = str(key).lower()
+            if (
+                key_low in {"href", "route", "path", "url", "uri", "source_url"}
+                and isinstance(item, str)
+                and item.strip().startswith("/")
+                and _april_ui_internal_route_pattern().match(item.strip())
+            ):
+                continue
+            result[key] = sanitize_april_ui_user_payload(item, language)
+        return result
+    return sanitize_april_ui_user_text(value, language)
+
+
+def build_april_ui_reference_gallery(
+    machine_request: Any,
+    max_images: int = 2,
+) -> Dict[str, Any] | None:
+    """Create a small GalleryBlock from relevant sanitized UI captures.
+
+    This is not image generation. It uses only the checked-in sanitized PNGs,
+    never screenshots from another user, and only runs for a real navigation
+    request. Low-resolution display-only images are excluded.
+    """
+    if not _site_help_requested(machine_request) or not _site_navigation_map_requested(machine_request):
+        return None
+    query = _site_ui_context_query(machine_request) or _current_user_query(machine_request)
+    language = _april_request_language(machine_request) or "ru"
+    language = "uk" if str(language).lower().startswith(("ua", "uk")) else str(language).lower().split("-", 1)[0]
+    if language not in {"ru", "uk", "en"}:
+        language = "en"
+    plan = _april_request_plan(machine_request)
+    try:
+        selection = select_april_ui_visual_evidence(query, plan=plan, limit=8)
+    except Exception:
+        return None
+    rows = selection.get("screens") if isinstance(selection, dict) else []
+    if not isinstance(rows, list) or not rows:
+        return None
+
+    captions_by_language = {
+        "ru": {
+            "home.signed_out.mobile": ("Главный экран April", "Пример главного экрана до входа в аккаунт."),
+            "auth.google.modal.mobile": ("Вход через Google", "Пример окна авторизации. Это образец интерфейса, а не состояние вашей текущей сессии."),
+            "profile.free.mobile": ("Личный кабинет Free", "Общий обзор профиля Free. Снимок узкий и подходит только для ориентира по разделам, не для точного указания кнопок."),
+            "history.premium.mobile": ("История диалогов", "Пример раздела сохранённых диалогов для активного Premium. Доступность проверяется по тарифу аккаунта."),
+            "history.free_locked.mobile": ("История диалогов в Free", "Пример профиля Free: история отмечена как функция Premium; это не подтверждает тариф вашего аккаунта."),
+            "support.premium.mobile": ("Техническая поддержка", "Пример формы поддержки для аккаунта с активным Premium. Фактический доступ проверяется по тарифу."),
+            "support.free_locked.mobile": ("Поддержка в Free", "Пример профиля Free: отправка обращения ограничена тарифом Premium; это не статус вашего аккаунта."),
+            "community.feed.mobile": ("Сообщество April", "Пример общей ленты сообщества. Лента доступна авторизованным пользователям Free и Premium."),
+            "direct_chat.mobile": ("Личный диалог", "Пример приватной переписки. Доступ к диалогу зависит от авторизации и взаимного добавления в друзья."),
+            "help.information.mobile": ("Помощь и информация", "Пример раздела со справкой, инструкциями, тарифами, документами и действиями с аккаунтом."),
+        },
+        "uk": {
+            "home.signed_out.mobile": ("Головний екран April", "Приклад головного екрана до входу в обліковий запис."),
+            "auth.google.modal.mobile": ("Вхід через Google", "Приклад вікна авторизації. Це зразок інтерфейсу, а не стан вашої поточної сесії."),
+            "profile.free.mobile": ("Особистий кабінет Free", "Загальний огляд профілю Free. Зображення вузьке й підходить лише для орієнтації в розділах, а не для точного визначення кнопок."),
+            "history.premium.mobile": ("Історія діалогів", "Приклад розділу збережених діалогів для активного Premium. Доступність залежить від тарифу облікового запису."),
+            "history.free_locked.mobile": ("Історія діалогів у Free", "Приклад профілю Free: історія позначена як функція Premium; це не підтверджує тариф вашого облікового запису."),
+            "support.premium.mobile": ("Технічна підтримка", "Приклад форми підтримки для облікового запису з активним Premium. Фактичний доступ залежить від тарифу."),
+            "support.free_locked.mobile": ("Підтримка у Free", "Приклад профілю Free: надсилання звернення обмежене тарифом Premium; це не статус вашого облікового запису."),
+            "community.feed.mobile": ("Спільнота April", "Приклад загальної стрічки спільноти. Вона доступна авторизованим користувачам Free і Premium."),
+            "direct_chat.mobile": ("Особистий діалог", "Приклад приватного листування. Доступ залежить від авторизації та взаємного додавання в друзі."),
+            "help.information.mobile": ("Допомога та інформація", "Приклад розділу з довідкою, інструкціями, тарифами, документами та діями з обліковим записом."),
+        },
+        "en": {
+            "home.signed_out.mobile": ("April home screen", "Example of the main screen before signing in."),
+            "auth.google.modal.mobile": ("Google sign-in", "Example of the sign-in dialog. It is a reference, not your current session state."),
+            "profile.free.mobile": ("Free profile", "Overview of the Free profile. This capture is narrow and is suitable for section orientation, not exact button placement."),
+            "history.premium.mobile": ("Dialogue history", "Example of saved dialogue history for an active Premium account. Availability depends on the account plan."),
+            "history.free_locked.mobile": ("Dialogue history in Free", "Free profile example: history is marked as a Premium feature. This does not confirm your account plan."),
+            "support.premium.mobile": ("Technical support", "Example support form for an active Premium account. Actual access depends on the account plan."),
+            "support.free_locked.mobile": ("Support in Free", "Free profile example: submitting a support request is restricted to Premium. This does not confirm your account status."),
+            "community.feed.mobile": ("April Community", "Example of the community feed. It is available to signed-in Free and Premium users."),
+            "direct_chat.mobile": ("Private dialogue", "Example of a private conversation. Access depends on sign-in and mutual friend approval."),
+            "help.information.mobile": ("Help and information", "Example section with help articles, instructions, plans, legal documents and account actions."),
+        },
+    }
+    captions = captions_by_language[language]
+    # Broad tours should show a small set of different user-visible destinations,
+    # not every alias/duplicate row returned by the search index.
+    overview_order = [
+        "community.feed.mobile", "help.information.mobile", "history.premium.mobile",
+        "support.premium.mobile", "direct_chat.mobile", "home.signed_out.mobile",
+    ]
+    is_overview = bool(selection.get("full_overview"))
+    if is_overview:
+        priority = {screen_id: index for index, screen_id in enumerate(overview_order)}
+        rows = sorted(rows, key=lambda row: priority.get(str(row.get("id")), 999))
+
+    gallery_images: list[Dict[str, Any]] = []
+    seen_asset_ids: set[str] = set()
+    limit = max(1, min(int(max_images or 2), 4))
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        screen_id = str(row.get("id") or "")
+        asset_id = str(row.get("screenshot_asset_ref") or "")
+        if not asset_id or asset_id in seen_asset_ids or not row.get("gallery_delivery_allowed"):
+            continue
+        title, caption = captions.get(screen_id, (str(row.get("screen_title") or "Экран April"), "Пример интерфейса April."))
+        # Unknown plan must remain unknown. Captures of Premium-only views are
+        # clearly described as examples rather than personalized availability.
+        captured_plan = str(row.get("captured_viewer_plan") or "").lower()
+        if plan == "unknown" and captured_plan == "premium" and screen_id in {"history.premium.mobile", "support.premium.mobile"}:
+            caption += {
+                "ru": " Тариф текущего аккаунта этим снимком не определяется.",
+                "uk": " Цей знімок не визначає тариф вашого облікового запису.",
+                "en": " This capture does not identify your account plan.",
+            }[language]
+        resolved = resolve_april_ui_screenshot(asset_id)
+        if not resolved.get("exists") or not resolved.get("path"):
+            continue
+        try:
+            image_path = Path(str(resolved["path"]))
+            if image_path.stat().st_size <= 24 or image_path.stat().st_size > 600_000:
+                continue
+            raw_png = image_path.read_bytes()
+        except OSError:
+            continue
+        if not raw_png.startswith(b"\x89PNG\r\n\x1a\n") or len(raw_png) < 24:
+            continue
+        width = int.from_bytes(raw_png[16:20], "big")
+        height = int.from_bytes(raw_png[20:24], "big")
+        expected = resolved.get("resolution") or []
+        if width < 260 or height < 500:
+            continue
+        if isinstance(expected, (list, tuple)) and len(expected) == 2 and [width, height] != [int(expected[0]), int(expected[1])]:
+            continue
+        data_uri = "data:image/png;base64," + base64.b64encode(raw_png).decode("ascii")
+        gallery_images.append({
+            "src": data_uri,
+            "url": data_uri,
+            "mime_type": "image/png",
+            "width": width,
+            "height": height,
+            "title": title,
+            "alt": title,
+            "caption": caption,
+            "source_kind": "sanitized_april_ui_reference",
+        })
+        seen_asset_ids.add(asset_id)
+        if len(gallery_images) >= limit:
+            break
+
+    if not gallery_images:
+        return None
+    gallery_title = {
+        "ru": "Ориентиры по интерфейсу April",
+        "uk": "Орієнтири інтерфейсу April",
+        "en": "April interface references",
+    }.get(language[:2].lower(), "Ориентиры по интерфейсу April")
+    general_note = {
+        "ru": "Это сохранённые примеры экранов April, а не снимок вашего текущего устройства. Расположение элементов может отличаться на телефоне, компьютере и в другой версии сайта.",
+        "uk": "Це збережені приклади екранів April, а не знімок вашого поточного пристрою. Розташування елементів може відрізнятися на телефоні, комп’ютері та в іншій версії сайту.",
+        "en": "These are saved April interface examples, not a live capture of your device. Layout can vary across devices and site versions.",
+    }.get(language[:2].lower(), "Это сохранённые примеры экранов April, а не снимок вашего текущего устройства.")
+    return {
+        "type": "gallery",
+        "artifact_type": "gallery",
+        "renderer": "GalleryBlock",
+        "viewer": "GalleryBlock",
+        "title": gallery_title,
+        "source_room": "C_IT_ROOM",
+        "human_visible": True,
+        "payload": {
+            "kind": "april_ui_reference_gallery",
+            "title": gallery_title,
+            "images": gallery_images,
+            "caption": general_note,
+            "presentation": {"mode": "gallery", "renderer": "GalleryBlock", "viewer": "GalleryBlock"},
+            "source_kind": "sanitized_april_ui_reference",
+        },
     }
 
 
@@ -5471,7 +5974,7 @@ APRIL_API_ARCHITECTURE = {
         "Do not expose APRIL_WEB_TO_BOT_TOKEN or any API secret to users; do not advise them to paste secrets into chat.",
         "Do not tell the user to browse /api/v1/chat in order to use a feature; their normal entry point is the Web UI.",
         "The attached repository shows architecture, not live service health, production credentials, or runtime entitlement for a particular account.",
-        "Internal IT Room captures are private references for reading the real interface, never answer attachments. Default to text. Render a diagram only when Interpretation explicitly selected diagram. Create an illustrative reconstruction only when the user explicitly asked for an illustrative mockup; an image flag, generic 'show' or 'screenshot' wording cannot authorize it. Never fabricate or label a generated image as a real screenshot. Exact pixel annotations require a current user-supplied or authorized live capture.",
+        "Original IT Room capture files remain private model references and are never attached directly. For a concrete April site-navigation request, a separate allow-listed, validated and sanitized copy may be delivered as a GalleryBlock reference image, clearly described as a saved example rather than the user's current/live screen. This reuse is not image generation. Default to text plus an eligible reference gallery when it materially helps; render a diagram only when Interpretation explicitly selected diagram. Create an illustrative reconstruction only when the user explicitly asked for an illustrative mockup; an image flag, generic 'show' or 'screenshot' wording cannot authorize it. Never fabricate or label a generated image as a real screenshot. Exact pixel annotations require a current user-supplied or authorized live capture.",
     ],
 }
 
@@ -5694,7 +6197,7 @@ APRIL_UI_HELP_QUERY_CASE_COUNT = len({case[0] for case in APRIL_UI_HELP_ALIAS_RO
 
 
 _SITE_NAVIGATION_ACTION_RE = re.compile(
-    r"(?:куда\s+(?:мне\s+)?(?:зайти|нажать|перейти|открыть)|как\s+(?:зайти|попасть|перейти|открыть|найти|посмотреть|просмотреть|скачать|сохранить|скопировать|поделиться|сортир\w*|поверн\w*|увелич\w*|уменьш\w*|измен\w*|управля\w*|сброс\w*|разверн\w*|сверн\w*|масштаб\w*|ракурс\w*)|"
+    r"(?:куда\s+(?:мне\s+)?(?:зайти|нажать|перейти|открыть|пройти)|как\s+(?:зайти|попасть|пройти|добраться|перейти|открыть|найти|посмотреть|просмотреть|написать|отправить\s+сообщение|общаться|переписываться|скачать|сохранить|скопировать|поделиться|сортир\w*|поверн\w*|увелич\w*|уменьш\w*|измен\w*|управля\w*|сброс\w*|разверн\w*|сверн\w*|масштаб\w*|ракурс\w*)|"
     r"как.{0,70}?(?:скача\w*|сохран\w*|скопир\w*|поделит\w*|download|save|copy|share)|"
     r"где\s+(?:(?:у\s+(?:меня|тебя|вас|april|април)\s+)?(?:находится|расположен|найти|открыть|посмотреть|вход|кнопк|ссылк)|.{0,55}(?:вход|кнопк|ссылк))|"
     r"где.{0,65}(?:находится|расположен|найти|открыть|посмотреть)|покажи\s+(?:мне\s+)?(?:куда|путь|раздел|ссылк)|"
@@ -5707,7 +6210,7 @@ _SITE_NAVIGATION_ACTION_RE = re.compile(
 # "show it in a picture" or "help me connect this" is not a request to navigate April.
 _SITE_UI_TARGET_RE = re.compile(
     r"(?:кабинет|профил\w*|аккаунт|раздел|кнопк\w*|меню|сайт|интерфейс|страниц\w*|"
-    r"истор\w*\s+диалог\w*|сообществ\w*|тариф\w*|подписк\w*|памят\w*|удален\w*|"
+    r"истор\w*\s+диалог\w*|личн\w*\s+(?:диалог\w*|переписк\w*)|direct\s+chat|private\s+chat|сообществ\w*|тариф\w*|подписк\w*|памят\w*|удален\w*|"
     r"поддержк\w*|current\s+plan|video\s+wallet|april\s+id|community|profile|account|settings|history|support|help center|features|capabilities|"
     r"april\s+(?:web|interface|site|screen|account|profile)|април\w*.{0,25}(?:сайт|интерфейс|страниц|профил|настройк)|"
     r"эйприл\w*.{0,25}(?:сайт|интерфейс|страниц|профил|настройк)|"
@@ -6925,7 +7428,7 @@ def _site_navigation_visual_brief(query: str, referenced_area_ids: Any = None) -
             "A real-screenshot request is never permission to generate an image. Only an explicit request for an illustrative mockup may generate one; otherwise provide confirmed text or a diagram explicitly selected by Interpretation.",
             "If Interpretation selects diagram, show either the real page/card/control structure or the navigation path, depending on the user's intended action.",
             "Use only exact visible labels, relative positions, verified paths and actions from the interface atlas.",
-            "Internal reference images are never answer attachments and are never treated as the user's live account screen.",
+            "The original private reference image is never attached directly. A separate allow-listed, validated and sanitized copy may be shown in GalleryBlock only when it helps explain a concrete navigation route; label it as a saved example, never as the user's current/live account screen.",
             "Never invent pixel coordinates or unverified screen regions. If a control or current availability is not verified, state that clearly.",
         ],
     }
@@ -7273,12 +7776,13 @@ def prepare_site_help_interpretation(
     if explicit_raster_requested and not source_image_edit and not explicit_mockup_requested:
         # A request for a screenshot means a real captured screen, not permission
         # to fabricate a raster mockup. The private evidence is for reading only.
-        intent["real_screenshot_unavailable"] = True
+        intent["real_screenshot_unavailable"] = True  # No current/live capture; a stored reference gallery may still be shown.
+        intent["stored_reference_gallery_allowed"] = True
         intent["image_generation_blocked"] = True
         intent["image_output_permission"] = False
         intent["wants_image"] = False
         intent["ui_visual_reconstruction_request"] = False
-        intent["ui_visualization_mode"] = "text_only"
+        intent["ui_visualization_mode"] = "text_plus_reference_gallery"
         intent["requested_outputs"] = [
             _text(value).lower() for value in outputs
             if _text(value).lower() not in {"image", "photo", "picture", "gallery"}
@@ -7301,12 +7805,11 @@ def prepare_site_help_interpretation(
         visual["generation_required"] = False
         visual["wants_image"] = False
         visual["image_generation_blocked"] = True
-        visual["ui_visualization_mode"] = "text_only"
+        visual["ui_visualization_mode"] = "text_plus_reference_gallery"
         visual.pop("premium_ui_visual_reconstruction", None)
         intent["real_screenshot_policy"] = (
-            "Do not generate or describe an invented screenshot. Use only confirmed visible labels and routes in text; "
-            "a real screen can be annotated only when the user attaches that screenshot or an authorized exact capture is available. "
-            "State this limitation plainly and invite the user to attach the screen if pixel-level marking is required."
+            "Do not generate or describe an invented screenshot. Use confirmed visible labels and controls in the explanation. A matching sanitized stored reference may be shown separately in GalleryBlock as an example, never as the user’s live screen. "
+            "Annotate only a current user-supplied or authorized live capture with known geometry; invite the user to attach a screenshot only when exact pixel-level marking is required."
         )
     caps = interpretation.get("routing_capabilities")
     caps = list(caps) if isinstance(caps, (list, tuple, set)) else []
@@ -8233,11 +8736,12 @@ def build_video_wallet_navigation_response(machine_request: Any) -> Dict[str, An
 
 
 def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: Any) -> Dict[str, Any]:
-    """Deterministically add clickable route links and a source-derived route diagram to UI-help answers.
+    """Ground UI-help answers in the verified site map without exposing its route URLs.
 
-    This runs after the provider response is decoded but before the canonical SceneContract
-    normalizer. It guarantees that navigation help does not depend on the model choosing a
-    diagram renderer correctly; the prose answer remains intact and primary.
+    Internal routes select the right page and controls. User-facing output explains the
+    function, its visible entry point and the expected result. A source-derived diagram is
+    allowed only when Interpretation explicitly selected it; a separately vetted sanitized
+    reference-gallery path is available to both Free and Premium executors.
     """
     if not isinstance(decoded, dict):
         return decoded
@@ -8247,7 +8751,7 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
     site_navigation_map_requested = site_help_requested and _site_navigation_map_requested(machine_request)
     # This function owns April's site-navigation map, not general-purpose
     # diagrams. Conceptual IT/API/architecture questions may use this room's
-    # knowledge, but only a concrete UI-navigation request authorizes route links.
+    # knowledge, but only a concrete UI-navigation request authorizes this route lookup.
     # A thematic diagram requested by the user must be rendered by its own renderer.
     if not (site_navigation_map_requested and _site_should_render_diagram(current_query, requested_outputs)):
         # Renderer correction: preserve the textual answer and all non-diagram
@@ -8313,6 +8817,8 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
                         for text_key in text_keys:
                             if isinstance(payload.get(text_key), str):
                                 payload[text_key] = _strip_route_trailer(payload[text_key])
+        if site_help_requested:
+            return sanitize_april_ui_user_payload(decoded, _april_request_language(machine_request) or "ru")
         return decoded
     context: Dict[str, Any] = {}
     routing = getattr(machine_request, "routing", {}) if not isinstance(machine_request, dict) else machine_request.get("routing", {})
@@ -8616,43 +9122,22 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
         query_for_routes, re.IGNORECASE,
     ))
     screenshot_honesty_note = (
-        "Важно: я не вижу захват вашего текущего экрана. Схема ниже построена по проверенным исходникам April и не является настоящим скриншотом. Если нужно поставить стрелки точно на вашем экране, прикрепите его снимок в чат."
+        "Важно: я не вижу ваш текущий экран в реальном времени. В галерее может быть показан сохранённый пример интерфейса April — это не снимок вашей текущей сессии. Для точных указателей на вашем экране прикрепите его снимок в чат."
         if is_ru_or_uk else
         "Note: I cannot capture your current browser screen from source code. The guide below is a source-derived diagram, not a real screenshot. Attach your screenshot if you need arrows placed on the exact screen."
     )
-    # Always expose a safe route back to the main chat. Add it as a text link even
-    # when the selected excerpt only contains a deep-link destination.
+    # Keep the main chat as an internal origin node when a selected route needs
+    # a source-derived diagram. It is not emitted as a user-facing link.
     if feedback_help and not any(row.get("id") == "chat" for row in route_rows):
         route_rows.insert(0, {"id": "chat", "path": "/", "label": "Основной чат April"})
         route_rows = route_rows[:route_row_limit]
     elif not any(row["path"] == "/" for row in route_rows):
         route_rows.insert(0, {"id": "chat", "path": "/", "label": "Основной чат April"})
         route_rows = route_rows[:route_row_limit]
-    missing_links = []
-    linked_paths = set(re.findall(r"\]\((/[^)]+)\)", answer))
-    seen_missing_paths = set()
-    if video_wallet_help or premium_plan_help:
-        # These purchase walkthroughs already link to /settings; never append an
-        # informational plans article or unrelated route to the payment action.
-        route_rows_for_links = [row for row in route_rows if row.get("id") == "settings"]
-    elif product_walkthrough:
-        walkthrough_route_ids = {"chat", "settings", "space", "history", "guide"}
-        route_rows_for_links = [row for row in route_rows if row.get("id") in walkthrough_route_ids]
-    else:
-        route_rows_for_links = [row for row in route_rows if not feedback_help or row.get("id") == "chat"]
-    for row in route_rows_for_links:
-        path = row["path"]
-        if path not in linked_paths and path not in seen_missing_paths:
-            missing_links.append(row)
-            seen_missing_paths.add(path)
-    if missing_links:
-        label_path_pairs = " · ".join(f"[{row['label']}]({row['path']})" for row in missing_links)
-        addition = f"\n\n**{heading}:** {label_path_pairs}."
-        answer = answer.rstrip() + addition
-        decoded["answer"] = answer
-        decoded["content"] = answer
-        if answer_key not in {"answer", "content"}:
-            decoded[answer_key] = answer
+    # Route rows are an internal lookup structure only. Do not append a separate
+    # "Verified links" list: users need the function name, action and expected
+    # result, not a set of internal page URLs or path-like shortcuts.
+    missing_links: List[Dict[str, Any]] = []
 
     # When a concrete area is named, state its verified route and next actions
     # explicitly. This corrects an LLM-generated "I cannot find this page" claim
@@ -8669,16 +9154,30 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
             target_path = _text(target_area.get("path"))
             if target_path and "[" not in target_path and "]" not in target_path and target_path.lower().rstrip("/") != "/admin-profile":
                 target_label = _text(target_area.get("label")) or "Раздел April"
+                target_label = _localize_april_ui_label(target_label, _april_request_language(machine_request) or "ru")
                 target_steps = target_area.get("steps") if isinstance(target_area.get("steps"), list) else []
-                safe_steps = [str(step).strip() for step in target_steps if str(step).strip()][:3]
-                guide_heading = "Путь по карте April" if heading == "Проверенные переходы" else "Verified route in April"
-                route_intro = f"**{guide_heading}:** [{target_label}]({target_path})."
+                safe_steps = [
+                    sanitize_april_ui_user_text(str(step).strip(), _april_request_language(machine_request) or "ru")
+                    for step in target_steps if str(step).strip()
+                ][:3]
+                guide_heading = "Как открыть этот раздел" if is_ru_or_uk else "How to open this section"
+                route_intro = f"**{guide_heading} — {target_label}:**"
                 if safe_steps:
                     route_intro += "\n" + "\n".join(f"{index}. {step}" for index, step in enumerate(safe_steps, 1))
-                # Add the deterministic guide when a model misses the path or
-                # contradicts the verified map. If a route is already described
-                # correctly, leave the model's step sequence unchanged.
-                has_target_path = f"]({target_path})" in answer
+                # Add the deterministic human-facing guide only when the answer
+                # omitted the destination or contradicted the verified map.
+                # Presence is determined by the visible feature name, never URL.
+                target_terms = {
+                    "space": r"сообществ|community|спільнот",
+                    "history": r"истори|диалог|history|діалог|істор",
+                    "settings": r"личн\w* кабинет|профил|settings|особист\w* кабінет",
+                    "support": r"поддержк|support|підтримк",
+                    "guide": r"справк|помощ|help|довідк",
+                    "direct": r"личн\w* диалог|private chat|особист\w* діалог",
+                    "deletion": r"удален|deletion|видален",
+                }
+                target_term_pattern = target_terms.get(str(target_area.get("id") or ""), re.escape(target_label))
+                has_target_mention = bool(re.search(target_term_pattern, answer, re.IGNORECASE))
                 contradicts_map = bool(re.search(
                     r"(?:нет[^.\n]{0,140}(?:раздел|экрана|страниц|ссылк|приглашен)|"
                     r"(?:раздел|экран|страниц|ссылк)[^.\n]{0,100}\bнет\b|"
@@ -8687,8 +9186,6 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
                     r"cannot\s+(?:confirm|find)\s+(?:the\s+)?(?:page|section|link))",
                     answer.lower(),
                 ))
-                if target_area.get("id") == "space":
-                    route_intro += "\nСтраница сообщества указана в проверенной карте сайта; отдельный URL-приглашение в доступной карте не указан."
                 if contradicts_map:
                     # Remove only the sentence that denies the verified route; keep
                     # other useful context and let the map-derived route text replace it.
@@ -8704,7 +9201,7 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
                     corrected = re.sub(r"(?:\n\s*){3,}", "\n\n", corrected).strip()
                     if corrected:
                         answer = corrected
-                if not has_target_path or contradicts_map:
+                if not has_target_mention or contradicts_map:
                     answer = answer.rstrip() + "\n\n" + route_intro
                     decoded["answer"] = answer
                     decoded["content"] = answer
@@ -9474,10 +9971,9 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
                         "source_room": "C_IT_ROOM", "step_index": 2, "sequence_index": 2,
                         "step_title": "Этап 2. Справка и документы", "integrity_repaired": True,
                     })
-    # Keep route links visible in the actual SceneContract text renderer, not
-    # only in the top-level answer field. For a one-text-block answer, synchronize
-    # that block; for multi-section answers, add a separate link block to avoid
-    # flattening or duplicating the explanatory sections.
+    # Keep the explanatory prose synchronized with the actual SceneContract text
+    # renderer. Route identifiers remain in the internal atlas and are not emitted
+    # as separate link cards or a route appendix.
     text_indexes = [
         i for i, block in enumerate(blocks)
         if isinstance(block, dict) and _text(block.get("type") or block.get("artifact_type")).lower() in {"text", "markdown", "message", "message_text"}
@@ -9485,8 +9981,7 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
     if len(text_indexes) == 1:
         text_block = blocks[text_indexes[0]]
         text_key = next((key for key in ("content", "text", "markdown") if key in text_block), "content")
-        # The prose is the primary answer; synchronize the visible text component
-        # even when the model already included some (but not all) route links.
+        # The prose is the primary answer; synchronize the visible text component.
         text_block[text_key] = answer
     elif not text_indexes:
         blocks.insert(0, {
@@ -9511,7 +10006,7 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
                 block["text"] = answer
                 break
     decoded["render_blocks"] = blocks
-    return decoded
+    return sanitize_april_ui_user_payload(decoded, language)
 
 
 
@@ -9554,15 +10049,11 @@ def build_user_visible_interface_guide(
                 "account_deletion": "Удаление аккаунта April",
             }
             title = title_by_id.get(screen_id, "Раздел April")
-        public_route = _text(screen.get("route"))
-        # Dynamic IDs and internal query parameters are navigation plumbing, not
-        # labels a person sees in the interface. Explain the entry point instead.
-        if "[" in public_route or "]" in public_route or "room=support" in public_route:
-            public_route = ""
+        title = _localize_april_ui_label(title, _april_request_language(machine_request) or "ru")
         row_out: Dict[str, Any] = {
-            "название_экрана": title[:180],
-            "адрес_страницы_если_он_прямой": public_route[:120],
-            "как_выглядит": _text(screen.get("appearance"))[:2000],
+            "название_раздела": title[:180],
+            "назначение_для_пользователя": _text(screen.get("purpose") or screen.get("description"))[:420],
+            "как_выглядит": sanitize_april_ui_user_text(_text(screen.get("appearance")), _april_request_language(machine_request) or "ru")[:2000],
         }
         raw_landmarks = screen.get("landmarks") if isinstance(screen.get("landmarks"), list) else []
         landmarks_out = []
@@ -9598,7 +10089,7 @@ def build_user_visible_interface_guide(
                 break
         if screen_controls:
             row_out["видимые_элементы_управления"] = screen_controls
-        screens_out.append(row_out)
+        screens_out.append(sanitize_april_ui_user_payload(row_out, _april_request_language(machine_request) or "ru"))
 
     visual_out = []
     for row in visual_rows[:3]:
@@ -9620,7 +10111,10 @@ def build_user_visible_interface_guide(
             ],
             "это_внутренний_источник_понимания": True,
         }
-        visual_out.append({key: value for key, value in item.items() if value not in (None, "", [])})
+        visual_out.append(sanitize_april_ui_user_payload(
+            {key: value for key, value in item.items() if value not in (None, "", [])},
+            _april_request_language(machine_request) or "ru",
+        ))
 
     global_style = APRIL_UI_VISUAL_EVIDENCE.get("global_visual_language", {}) if isinstance(APRIL_UI_VISUAL_EVIDENCE, dict) else {}
     authenticated_plan = _text(guide.get("plan")).lower()
@@ -9632,10 +10126,10 @@ def build_user_visible_interface_guide(
         plan_note = "В этом запросе тариф Free подтверждён серверными данными. Не показывать пользователю элементы или возможности, доступные только активному Premium."
     else:
         plan_label = "Не подтверждён"
-        plan_note = "Текущий тариф не подтверждён в запросе. Не угадывать Free или Premium; предложить проверить карточку CURRENT PLAN в профиле."
+        plan_note = "Текущий тариф не подтверждён в запросе. Не угадывать Free или Premium; предложить проверить карточку «Текущий тариф» в личном кабинете."
     plan_view_for_user = {
         "подтверждённый_тариф": plan_label,
-        "где_посмотреть": "Ваш профиль → CURRENT PLAN",
+        "где_посмотреть": "Личный кабинет → Текущий тариф",
         "что_показывает_карточка": [
             "название текущего тарифа",
             "состояние и срок действия тарифа, если эти данные доступны",
@@ -9654,7 +10148,7 @@ def build_user_visible_interface_guide(
         "visible_screens": screens_out,
         "private_visual_map": visual_out,
         "visual_style": global_style if isinstance(global_style, dict) else {},
-        "visual_output_rule": "Формат выбирает Interpretation: text — объяснение; diagram — схема настоящего расположения элементов или пути; image — близкая иллюстративная реконструкция экрана. Внутренний PNG используется только для считывания интерфейса и никогда не выдаётся пользователю.",
+        "visual_output_rule": "Для обычной навигации — короткое объяснение на языке пользователя и, если найден подходящий очищенный снимок, настоящий GalleryBlock с подписью «пример интерфейса». Внутренняя карта маршрутов остаётся скрытой. Диаграмму показывать только если её выбрала Interpretation; не генерировать фальшивый скриншот. Снимок-образец не является текущим экраном пользователя.",
         "truth_rule": "Сохранять реальные надписи, порядок карточек, взаимное расположение и действия. Не выдумывать кнопки, маршруты или состояние тарифа; динамические значения брать только из текущего ответа сервера.",
     }
 
@@ -9790,21 +10284,21 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
             "Treat the current Interpretation action_contract (domain=april_ui) and its structured operation/target as the primary routing signal. For a CONTINUE turn, preserve the active UI referent only when current semantic interpretation marks a context-dependent question/previous-answer reference and the selected active branch contains a prior April UI-help exchange; never inherit UI help for a bare acknowledgement or unrelated topic. Use site_navigation_map, site_function_catalog, site_ui_search and site_ui_screenshot_evidence to resolve the real visible control. The local UI searcher indexes screenshot-observed labels and function handlers. Phrase aliases are fallback only, never a required fixed trigger.",
             "The answer is a user-facing walkthrough of the actual April interface, NOT a directory of rooms, modules, APIs, function IDs or feature lists. Start from the screen the user currently sees; describe the visible page/card, where it sits (top bar, right side, below a named card, bottom composer), the exact label/icon, what that control is for, why the user needs it, what to press in order, and what should appear next.",
             "Use user_visible_interface_guide as the preferred vocabulary and compact visual specification. It describes the actual interface in terms the user recognizes: page title, visible card names, button/field labels, appearance, relative location, action and next state. Preserve the on-screen labels exactly where useful, but never expose internal room/module names or IDs in a normal product-help answer or generated visual. The full web_interface_guide and screen registry are internal evidence; translate their findings into plain descriptions of what appears on the user's screen.",
-            "The screenshot collection is private evidence for reading the interface, never a user deliverable. A request for a real screenshot must not trigger image generation or a fabricated screen mockup. Use text for confirmed navigation steps; use a diagram only if the current Interpretation explicitly selected diagram. A synthetic mockup is permitted only when the user explicitly asks for an illustrative mockup, not when they ask for a screenshot. If no exact real capture is available, say so and ask for the user's screenshot for pixel-level annotation.",
+            "Keep two visual channels separate: the source PNG used by the model is private reading context, while a vetted sanitized capture may be placed in the final GalleryBlock as a clearly labelled example. For a concrete navigation request, use a matching gallery reference when available; never call image generation for this. Do not claim the saved capture is the user's live screen and do not add arrows or pixel marks to it. If no suitable capture exists, explain the path in text from verified page/control evidence.",
             "Use site_ui_search, site_ui_screen_registry, site_ui_screenshot_evidence, site_ui_visual_evidence, site_function_catalog and web_interface_guide together. The web_interface_guide contains the source-derived full-page atlas, individually addressable page controls, all normalized legacy function records, response-renderer controls (graph/table/gallery/video/code/file/diagram), navigation edges, responsive appearance landmarks, capture states, the screen/control/flow/screenshot documentation standard and both tariff branches. When web_help_article_content is present, quote/paraphrase only the selected article/FAQ copy and preserve its draft/future/not-yet-available notices. First select the exact current control/function; then use its parent screen and visual landmarks for the surrounding interface and its function record for the click sequence. Do not substitute lexical matches that belong to another page. Include only the controls needed for this request; never list unrelated sections just because they share a page.",
-            "For every interface-help answer, follow site_ui_help_playbook.required_answer_order: identify the screen, provide its exact relative link, describe the visible landmark and exact button/icon, explain the action, give numbered steps, state the expected result and next step, then mention only relevant access limits. If the user asks what a button does, explain that control itself before giving navigation.",
+            "For every interface-help answer, follow site_ui_help_playbook.required_answer_order as a human explanation: identify the screen/function by its visible user-facing name, describe where it is on the screen, explain what the function does, give numbered actions, state the expected result and next step, then mention only relevant access limits. Internal route paths, query strings, API paths and source identifiers are lookup data only and must never appear in normal user-facing copy. If the user asks what a button does, explain that control itself before giving navigation.",
             "For a non-responsive/grey/unclickable control, use site_ui_help_playbook.troubleshooting. Resolve the specific control from the current query/active UI context. If it cannot be identified, do not guess: give only safe general checks and ask for one screenshot showing the control and its page. Do not advise repeated clicks on payment, publishing, or account-deletion buttons.",
-            "If the user asks where to click, explain the verified route and visible labels in text by default. Annotate an authentic screenshot only when an exact current/user-supplied capture and its geometry are available. Use a navigation diagram only when Interpretation explicitly selects diagram. Never substitute an illustrative reconstruction for a requested real screenshot; generate a mockup only when the user explicitly asks for an illustrative mockup. Never claim to see the user's current screen.",
+            "If the user asks where to click, explain the verified function and visible labels in text, and attach a matching sanitized GalleryBlock reference when a readable, plan-compatible capture exists. The gallery is a saved example, not the user’s live screen. Annotate only an exact current/user-supplied capture with known geometry. Use a navigation diagram only when Interpretation explicitly selects diagram. Never substitute an illustrative reconstruction for a requested real screenshot; generate a mockup only when explicitly requested. Never claim to see the user’s current screen.",
             "For every requested function, explain: exact starting page and how to reach it, relative screen position, visible button/field label, what it does, why the user goes there, ordered click/input steps, expected result, availability/plan conditions and important limits.",
-            "Give a clickable Markdown link using the exact relative path, then ordered steps with visible card/button labels. Distinguish opening a page from performing an action inside the page and from sending/sharing content to another person. Never replace the actual page/button instructions with generic words like 'open settings and find the plan'.",
-            "When the user asks to be guided or asks what to click, answer with the actual visible April interface and the exact path. Do not output a room/function list, a generic inventory, or backend route names in place of controls. Distinguish purchases: Premium subscription packages are in Profile → CURRENT PLAN, but April video credits are a separate Video Wallet purchase in the profile card labelled APRIL · C_VIDEO WALLET, opened by «Подключить видеокошелёк». For a Video Wallet/April credits query, never route to CURRENT PLAN or describe wallet credits as Premium. Use the video_wallet knowledge context; package amount and credit quantity must come from the actual checkout, and a balance update is complete only after gateway confirmation. The Plans & Payments Help card is informational, not a purchase button.",
+            "Do not print or link a relative page path. Refer to the destination by its function name in the user's language (for example, «Личный кабинет», «Сообщество», «История диалогов», «Справка и информация»). Distinguish opening a section from performing an action inside it and from sending/sharing content to another person. Never replace actual control instructions with vague wording such as 'open settings and find the plan'.",
+            "When the user asks to be guided or asks what to click, answer with the actual visible April interface and the functional name of the destination, never its internal URL. Do not output a room/function list, generic inventory or backend route names in place of controls. Localize interface labels into the user's language; retain an English label only when it is essential to match a label visible in the supplied screenshot, and immediately explain its meaning. Distinguish purchases: Premium subscription packages are in the profile's «Текущий тариф» card, while April video credits are a separate «Видеокошелёк» function opened with «Подключить видеокошелёк». Never confuse the wallet with Premium. Use the video_wallet knowledge context; package amount and credit quantity must come from the actual checkout, and a balance update is complete only after gateway confirmation. The «Тарифы и оплата» help article is informational, not a purchase button.",
             "Do not claim a free trial exists unless the current visible screen or pre-payment terms explicitly show Free trial / Start trial. A screenshot showing only paid packages is not evidence of a trial. Do not infer a live user's plan from an example screenshot.",
             "Respect INTERPRETATION.intent.requested_outputs exactly. Render a diagram only when that canonical allow-list contains diagram/SVG/flowchart. The current wording, UI-help intent, route usefulness or room guidance must never independently authorize a diagram.",
             "Never invent a base domain or unverified anchor. If a card's exact URL is unknown, link its known parent page and name the card to click.",
             "If a page is marked empty/unimplemented, state that limitation and offer the verified fallback route.",
             "Explain the complete user path: starting screen, exact visible control/card, click action, expected next screen, and what to do next. Keep each step short and numbered; describe back-navigation if the user gets lost.",
             "Handle every sub-request in a multi-part user message separately and in the order asked; keep its target, action, constraints and expected result together.",
-            "Internal interface captures are private reading references, never user attachments. A real-screenshot request never authorizes synthetic image generation. Return only confirmed visible-interface instructions; render a diagram only when Interpretation selected diagram. Generate a mockup only when the user explicitly requests an illustrative mockup. Otherwise ask for a user-supplied screenshot when an actual screen image or pixel-level annotation is needed.",
+            "Private model-reference images are never attached directly. User-visible reference images must be separately built by the vetted sanitized GalleryBlock path and clearly labelled as saved examples, not live captures. A real-screenshot request never authorizes synthetic image generation. Render a diagram only when Interpretation selected diagram. Generate a mockup only when the user explicitly requests an illustrative mockup. For precise pixel annotation, require a current user-supplied screenshot.",
             "When asked about API, clearly separate the user-facing page (/) from internal transport endpoints (/api/chat and canonical /api/v1/chat); never instruct a user to click an API endpoint and never expose service tokens.",
             "When asked who created April, report only what the repository confirms: the policy/terms archive lists a contact email but explicitly says the legal operator name is still missing. Do not invent an individual or company.",
             "Use the query catalogue to resolve colloquial/inflected phrasing, but do not expose the thousands-case catalogue to the model or claim every route was verified in production.",
@@ -9832,15 +10326,15 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
             prompt_fragments.append("Treat site_ui_help_playbook as the required interaction protocol. It governs how to explain, troubleshoot and visually guide a user; it never authorizes claiming that an action was performed.")
         if context.get("web_interface_guide"):
             prompt_fragments.extend([
-                "Use web_interface_guide as the source-of-truth atlas for visible April pages and controls. Resolve the exact current target; include only relevant visible labels, route, steps and next state. Never expose internal implementation details in ordinary help answers.",
+                "Use web_interface_guide as the source-of-truth atlas for visible April pages and controls. Resolve the exact target internally; include only relevant functional names, visible landmarks, steps and next state. Never expose internal routes, query parameters, API paths or implementation details in ordinary help answers.",
                 "The atlas is shared by Free and Premium, but access and disabled states must be rendered according to web_interface_guide.plan_view. A personalized plan is valid only when authenticated plan metadata is explicitly present. If plan=unknown, do not treat the MachineRequest default subscription='Free' as proof: explain the relevant Free/Premium differences or ask for CURRENT PLAN status.",
-                "When the user asks to see or understand a place in April, resolve the exact page and control from the interface atlas. Use the selected internal capture only as private visual input for reading labels and card order; never attach or display that source PNG. Text is the default. Diagram requires an explicit diagram decision from Interpretation. A UI image requires an explicit user request for an illustrative mockup; never equate a generic image output flag with permission to invent a screenshot. Respect separate Free and Premium states. Low-resolution captures support layout understanding, not exact pixel coordinates. Label any explicitly requested mockup as illustrative, never as a real screenshot.",
-                "For pixel-accurate arrows/circles, require a real captured or user-supplied screenshot. Do not invent x/y coordinates from relative prose. For a route-only request, use a navigation diagram, not a fabricated screen. Always pair a visual with the exact route, visible button label, ordered action and expected result.",
+                "When the user asks where a function is or how to reach it, resolve the entry path and destination from the interface atlas, explain the visible controls in the user's language, and attach a vetted sanitized GalleryBlock example when a matching readable capture exists. The GalleryBlock is an authentic stored reference, not a live screenshot. Do not invoke image generation for navigation. If no readable capture exists, stay with text. Diagram requires an explicit diagram decision from Interpretation. Respect separate Free and Premium states. Low-resolution captures may be used only as broad reference and never for exact pixel coordinates.",
+                "For pixel-accurate arrows/circles, require a current user-supplied screenshot. Do not invent x/y coordinates from relative prose. A standard route-help answer uses localized function names and numbered steps, not links or raw route strings. Pair any reference gallery image with its function name, ordered action and expected result.",
                 "The UI atlas is versioned source knowledge. If a control is not present in the selected screen record, do not invent it. If route/state depends on login, plan, payment gateway, feature flag or backend response, explain the condition explicitly.",
                 "Keep Video Wallet separate from CURRENT PLAN and Premium package checkout. Read actual balance, price and credit quantity only from the current wallet/order payload; never reuse example prices or assumed credit amounts.",
             ])
         if context.get("user_visible_interface_guide"):
-            prompt_fragments.append("Use user_visible_interface_guide for all user-facing descriptions of the actual April interface. Use visible page/card/button names, actual labels and relative positions; keep internal IDs and implementation details out of the answer. Do not construct a screen image unless the user explicitly asked for an illustrative mockup.")
+            prompt_fragments.append("Use user_visible_interface_guide for all user-facing descriptions of the actual April interface. Lead with what the function does and how the user benefits; then explain where to find it, the visible control, steps and expected result. Use the user's language for section/function names. Keep internal IDs, raw URLs, route paths and implementation details out of the answer. A matching sanitized example screenshot may appear separately in GalleryBlock; never fabricate one.")
         if context.get("site_ui_screen_registry"):
             prompt_fragments.append("Use site_ui_screen_registry as the verified source-structure inventory for requested screens. It supplements screenshot-derived visual evidence; do not call source-component landmarks screenshot-observed if there is no screenshot record for that screen.")
         if context.get("web_audit_index"):
@@ -9852,7 +10346,7 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
         if _site_should_render_diagram(effective_query, requested_outputs):
             prompt_fragments.extend([
                 "When Interpretation selects a diagram, use the user intent to choose its structure: a navigation request gets an ordered path between verified screens and controls; a request to see a page gets a layout diagram with real card order, visible labels and relative placement. Do not force every diagram into a route-only flowchart. Clearly distinguish a diagram from an authentic screenshot.",
-                "Use one portrait/mobile SVG for a short path; for a long procedure use two ordered, non-repeating diagrams that continue the route. Keep visible card/button labels and exact verified relative paths.",
+                "Use one portrait/mobile SVG for a short path; for a long procedure use two ordered, non-repeating diagrams that continue the route. Keep visible card/button labels and verified screen order. Internal route strings are lookup-only and must never appear in the diagram labels or answer.",
                 "A source-image edit request takes precedence over a route diagram. Never replace an image-edit task with a generic map. Empty SVG/diagram shells must be dropped before SceneContract.",
             ])
     effective_query, _removed_negative_clause = _effective_site_help_query(_current_user_query(machine_request))
