@@ -2392,9 +2392,10 @@ async def execute(
             question_count=len(question_sequence),
             normalized_question_count=len(normalized_sequence),
         )
-    # A self-contained April UI route is answered from C_IT_ROOM's verified
-    # screen/control catalogue. It should not wait for dialogue-memory ranking
-    # or a Provider call. Actual user screenshots and files stay on the rich path.
+    # A self-contained April UI request is resolved against C_IT_ROOM's verified
+    # screen/function catalogue. User uploads stay on the rich path; sanitized,
+    # plan-compatible IT Room examples are attached separately as GalleryBlock
+    # references after answer packaging (never through image generation).
     has_non_voice_attachment = bool(
         visual_context or file_inputs or file_contents
         or any(_text(item.get("kind")).lower() != "voice" for item in attachments)
@@ -3457,9 +3458,10 @@ async def execute(
             )
     except Exception as _world_plan_error:
         _apr_timing_log("world_navigation_intent_unavailable", None, error=type(_world_plan_error).__name__)
-    # C_IT_ROOM is the deterministic source for April's own interface map. Do not
-    # make navigation depend on the LLM's semantic classifier: force text + diagram
-    # whenever the current turn asks how to find/use an April screen.
+    # C_IT_ROOM is the deterministic source for April's own interface map.
+    # It supplies private route/control knowledge; the user gets a localized
+    # function explanation and, when available, a sanitized GalleryBlock example.
+    # A diagram remains subject to Interpretation's explicit output allow-list.
     try:
         from blocks.C_IT_ROOM import prepare_site_help_interpretation as _prepare_site_help_interpretation
         _prepare_site_help_interpretation(interpretation, current_text, question_sequence, dialogue_context)
@@ -3763,9 +3765,22 @@ async def execute(
             "input_modalities": (interpretation.get("input") or {}).get("modalities", []),
         },
     )
+    # This executor handles non-Premium accounts. Pass only a server-resolved plan
+    # snapshot to IT Room so gallery selection never assumes a Free layout for a
+    # different non-Premium tier (for example, Lite).
+    try:
+        _authenticated_ui_plan = _text(get_user_plan(uid) or "free").strip().lower()
+    except Exception:
+        _authenticated_ui_plan = "unknown"
+    if _authenticated_ui_plan not in {"free", "premium", "basic", "inactive", "expired"}:
+        _authenticated_ui_plan = "unknown"
     # Always consult C_IT_ROOM for the current user turn, even when another render
     # room was selected. Site help is a knowledge lookup, not a mutually exclusive
     # renderer choice; this fixes missing map context for simple voice questions.
+    if isinstance(request.routing, dict):
+        request.routing["authenticated_plan"] = _authenticated_ui_plan
+    if isinstance(request.constraints, dict):
+        request.constraints["authenticated_plan"] = _authenticated_ui_plan
     try:
         from blocks.C_IT_ROOM import (
             build_machine_contribution as _build_it_room_contribution,
@@ -4147,9 +4162,9 @@ async def execute(
     if not isinstance(raw, dict):
         raise RuntimeError("PROVIDER_CONTRACT_MISSING")
 
-    # IT Room is consulted before OpenAI and its verified route/control guidance is
-    # included in ROOM_KNOWLEDGE_CONTEXT. Only after OpenAI has written the answer
-    # may the room add its deterministic route links/diagram to the SceneContract.
+    # IT Room is consulted before OpenAI. It resolves internal routes and verified
+    # controls; the final user-facing pass below localizes the answer, removes
+    # technical paths, and appends only vetted sanitized gallery references.
     raw_metadata_for_it = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
     if bool(request.routing.get("site_help_requested")) and not raw_metadata_for_it.get("deterministic_site_navigation"):
         try:
@@ -4201,6 +4216,46 @@ async def execute(
     # packaging/sanitization layer; it never creates a second Provider call.
     raw_blocks = [dict(x) for x in (raw.get("render_blocks") or []) if isinstance(x, dict)]
     raw_artifacts = [dict(x) for x in (raw.get("artifacts") or []) if isinstance(x, dict)]
+    _april_ui_reference_gallery = None
+    _april_ui_help_active = bool(
+        request.routing.get("site_help_requested")
+        or (interpretation.get("intent") or {}).get("site_navigation_help")
+        or (interpretation.get("request_structure") or {}).get("site_navigation_help")
+    )
+    if _april_ui_help_active:
+        try:
+            from blocks.C_IT_ROOM import (
+                build_april_ui_reference_gallery as _build_april_ui_reference_gallery,
+                sanitize_april_ui_user_payload as _sanitize_april_ui_user_payload,
+                sanitize_april_ui_user_text as _sanitize_april_ui_user_text,
+                _site_full_interface_overview_requested as _site_full_interface_overview_requested,
+            )
+            _ui_language = str(display_language or "ru")
+            # Internal page routes are lookup keys only. Translate the answer and
+            # every visible text block into the viewer's language before packaging.
+            answer = _sanitize_april_ui_user_text(answer, _ui_language)
+            raw["answer"] = answer
+            raw["content"] = _sanitize_april_ui_user_text(raw.get("content") or answer, _ui_language)
+            raw["summary"] = _sanitize_april_ui_user_text(raw.get("summary") or answer[:180], _ui_language)
+            raw_blocks = _sanitize_april_ui_user_payload(raw_blocks, _ui_language)
+            raw_artifacts = _sanitize_april_ui_user_payload(raw_artifacts, _ui_language)
+            _gallery_query = str(request.conversation.get("current_request") or current_text or "")
+            _gallery_request = {
+                "query": _gallery_query,
+                "authenticated_plan": _authenticated_ui_plan,
+                "constraints": {"display_language": _ui_language, "authenticated_plan": _authenticated_ui_plan},
+                "intent": request.intent,
+                "routing": {**dict(request.routing), "authenticated_plan": _authenticated_ui_plan},
+            }
+            _gallery_limit = 4 if _site_full_interface_overview_requested(_gallery_query) else 2
+            _april_ui_reference_gallery = _build_april_ui_reference_gallery(
+                _gallery_request, max_images=_gallery_limit
+            )
+        except Exception as _april_ui_delivery_error:
+            _apr_timing_log(
+                "free_it_room_reference_gallery_unavailable", None,
+                error=type(_april_ui_delivery_error).__name__,
+            )
     intent_policy = interpretation.get("intent") if isinstance(interpretation.get("intent"), dict) else {}
     image_edit_restricted = bool(intent_policy.get("image_edit_restricted")) and not free_image_edit_reserved
     if image_edit_restricted:
@@ -4658,6 +4713,23 @@ async def execute(
                 "content": packaged["answer"],
             }
         ]
+    if isinstance(_april_ui_reference_gallery, dict):
+        _existing_gallery_sources = {
+            str((block.get("payload") or {}).get("source_kind") or "")
+            for block in normalized_blocks
+            if isinstance(block, dict) and isinstance(block.get("payload"), dict)
+        }
+        if "sanitized_april_ui_reference" not in _existing_gallery_sources:
+            normalized_blocks.append(_april_ui_reference_gallery)
+            _apr_timing_log(
+                "free_it_room_reference_gallery_attached", None,
+                image_count=len((_april_ui_reference_gallery.get("payload") or {}).get("images") or []),
+                renderer="GalleryBlock",
+                source="allow_listed_sanitized_it_room_capture",
+                image_generation_called=False,
+                live_screen_claim=False,
+                plan=_authenticated_ui_plan,
+            )
 
     response = MachineResponse(
         answer=packaged["answer"],
@@ -4684,6 +4756,15 @@ async def execute(
     )
 
     # Provider responses do not get to change the authenticated identity.
+    if _april_ui_help_active:
+        # MachineResponse is now the canonical user-facing copy; preserve the same
+        # sanitized text in the raw response aliases used by persistence.
+        raw["answer"] = response.answer
+        raw["content"] = response.content
+        raw["summary"] = response.summary
+        raw["render_blocks"] = list(response.render_blocks or [])
+        raw["artifacts"] = list(response.artifacts or [])
+
     response_identity = {
         **identity,
         **dict(response.metadata.get("identity") or {}),
