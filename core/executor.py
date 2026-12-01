@@ -4826,9 +4826,17 @@ async def execute(
             "asset_role": _text(item.get("asset_role") or "user_input"),
             "asset_message_id": _text(item.get("asset_message_id") or identity["message_id"]),
             "output_type": _text(item.get("output_type")),
+            "internal_reference_only": bool(item.get("internal_reference_only")),
+            "private_reference_asset_id": _text(item.get("private_reference_asset_id")) if item.get("internal_reference_only") else "",
         })
     safe_visual_context["items"] = safe_visual_items
-    safe_visual_context["has_input_images"] = bool(safe_visual_items)
+    safe_visual_context["has_input_images"] = any(
+        not item.get("internal_reference_only") and item.get("asset_role") != "internal_reference"
+        for item in safe_visual_items
+    )
+    safe_visual_context["has_private_ui_reference_images"] = any(
+        item.get("internal_reference_only") for item in safe_visual_items
+    )
 
     output_asset_persist_started = time.perf_counter()
     generated_asset_saved = False
