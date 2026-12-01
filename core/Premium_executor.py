@@ -411,7 +411,8 @@ def _premium_is_existing_ui_screenshot_followup(text: Any, dialogue_context: Any
         low, re.I,
     ))
     show_action = bool(re.search(
-        r"(?:покаж\w*|показ\w*|укаж\w*|отмет\w*|обвед\w*|подсвет\w*|show|point\s+out|mark|highlight)",
+        r"(?:покаж\w*|показ\w*|укаж\w*|отмет\w*|обвед\w*|подсвет\w*|"
+        r"пришл\w*|отправ\w*|скин\w*|дай\w*|предостав\w*|send|share|attach|give|show|point\s+out|mark|highlight)",
         low, re.I,
     ))
     if not (screenshot_reference and show_action):
@@ -7795,6 +7796,13 @@ async def execute(
                 visual_context,
                 max_images=(2 if _ui_visual_mode == "diagram" else (1 if _ui_visual_requested and _ui_visual_mode == "image" else 0)),
             )
+            # C_IT_ROOM attaches the primary saved screenshot to the same Provider
+            # visual_context for both plans. Count those existing private references
+            # too; the Premium helper must not hide them merely because it skipped a duplicate.
+            _private_ui_reference_count = max(
+                int(_private_ui_reference_count or 0),
+                sum(1 for _item in visual_context if isinstance(_item, dict) and _item.get("internal_reference_only")),
+            )
             if isinstance(request.visual_context, dict):
                 request.visual_context["has_private_ui_reference_images"] = bool(_private_ui_reference_count)
                 request.visual_context["has_input_images"] = any(
@@ -7898,7 +7906,7 @@ async def execute(
                 "actual_visual_style": _global_visual_language,
                 "dynamic_values_policy": "Never copy personal names, April IDs, Google identities, balances, prices, credit quantities, timestamps or other account-specific values from old captures. Use neutral placeholders unless current authenticated server data supplies the value.",
                 "reconstruction_accuracy_policy": "Use internal screenshots only to read verified layout facts. Never reconstruct an unrequested screen or claim a generated image is a screenshot. Do not invent controls, routes or states. Low-resolution references do not provide pixel coordinates.",
-                "renderer_policy": "A screenshot means an authentic stored capture, never a generated imitation. For a concrete navigation explanation, the executor may attach a separately vetted, sanitized, readable stored capture as a GalleryBlock example. Label it as a reference, not the user's live screen. This reuse is not image generation and does not change Interpretation's authority to request new image/diagram generation. If no approved capture exists, explain with text. Generate an illustrative mockup only when the user explicitly asks for one. Render a diagram only when Interpretation explicitly selected diagram.",
+                "renderer_policy": "A screenshot means an authentic stored capture, never a generated imitation. For a concrete navigation explanation, the executor may attach a separately vetted, sanitized, readable stored capture as a GalleryBlock example. Label it as a reference, not the user's live screen. This reuse is not image generation. Until GPT Image receives the exact IT Room source PNG through a validated source-conditioned image-edit handoff, block all synthetic April UI screenshots and mockups, even when requested; use the authentic GalleryBlock capture or text. Render a diagram only when Interpretation explicitly selected diagram.",
                 "private_visual_reference_images_sent_to_model": int(_private_ui_reference_count),
                 "private_visual_reference_policy": "The private model-reference source stays separate and is never attached directly. A separately allow-listed sanitized copy may be included in GalleryBlock for user navigation guidance, provided the capture is readable, plan-compatible, and clearly labelled as an example. It is not an edit source or proof of the viewer's current live state.",
             }
