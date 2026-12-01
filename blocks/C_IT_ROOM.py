@@ -997,6 +997,7 @@ _SOCIAL_ACTION_OR_QUESTION_RE = re.compile(
 _SITE_UI_OBJECT_REFERENCE_RE = re.compile(
     r"(?:кнопк\w*|стрелк\w*|значк\w*|иконк\w*|жалоб\w*|"
     r"под\s+(?:этим\s+|этим\s+самым\s+)?ответ\w*|"
+    r"скриншот\w*|скрин\w*|снимок\s+экрана|screenshot\w*|screen\s*capture|"
     r"интерфейс\w*|экран\w*|меню\w*|раздел\w*|страниц\w*|"
     r"переход\w*|ссылк\w*|поле\s+ввод\w*|навигац\w*|"
     r"button\w*|arrow\w*|icon\w*|screen\w*|interface\w*|menu\w*|"
@@ -2330,7 +2331,7 @@ APRIL_UI_HELP_PLAYBOOK = {
         "Если причина не видна из исходников, попросить скриншот текущего экрана с кнопкой. Разметку стрелкой/обводкой обещать только после получения реального скриншота.",
         "Не утверждать, что April сама нажала кнопку, изменила настройку, отправила форму или завершила оплату.",
     ],
-    "visual_help": "Внутренние снимки IT Room — только приватные эталоны для чтения видимых страниц и подписей; никогда не прикладывать их пользователю. По умолчанию отвечай текстом. Схему интерфейса показывай только когда Interpretation явно выбрала diagram. Сгенерированный макет экрана разрешён только при прямой просьбе пользователя создать иллюстративный макет; обычное «покажи», «как выглядит» или «покажи скриншот» не разрешает генерацию макета. Запрос настоящего скриншота удовлетворяй только реальным захватом текущего/предоставленного экрана; если его нет, честно сообщи об этом и объясни путь словами. Точные стрелки/координаты запрещены без реальной геометрии пользовательского снимка.",
+    "visual_help": "Внутренние снимки IT Room — приватные эталоны для анализа OpenAI и выбора соответствующего сохранённого экрана; пользователю показывать только отдельную проверенную копию через GalleryBlock. По умолчанию отвечай текстом плюс подходящий оригинальный фрагмент. Схему интерфейса показывай только когда Interpretation явно выбрала diagram. Не генерируй экран или макет April из одного текстового описания: генератор пока не получает тот же исходный PNG как визуальный образец. Запрос скриншота удовлетворяй сохранённым реальным снимком, если он есть; иначе честно объясни путь словами. Точные стрелки/координаты запрещены без реальной геометрии пользовательского снимка.",
     "source_limits": [
         "Все элементы подтверждены только предоставленным архивом кода; production-домен и текущая сборка напрямую не проверялись.",
         "Схема по исходникам не является живым скриншотом и не доказывает текущую доступность кнопки на аккаунте пользователя.",
@@ -4472,16 +4473,16 @@ APRIL_IT_ROOM_REMOTE_CONFIG = {
     "integration_status": "local knowledge and visual evidence registry updated; remote HTTP client/server is still not provisioned by this module",
     "screenshot_assets": "Original captures in blocks/assets/it_room/screenshots/ are private model references, not public URLs or direct attachments. For a concrete navigation answer, the executor may expose only a separately validated, allow-listed sanitized copy through GalleryBlock, labelled as a saved example rather than the user’s live screen.",
     "plan_source_requirement": "The caller must populate routing.authenticated_plan from a server-verified entitlement before requesting a personalized guide. Do not trust a dataclass default value.",
-    "screenshot_requirement": "Keep the original source PNG private. For a concrete navigation answer, a separate allow-listed, sanitized and readable copy may be displayed in GalleryBlock as a saved reference example when the screen matches the request and is eligible for the authenticated plan. Never call it the user’s current/live screen and never annotate it. A screenshot request must not trigger synthetic image generation. If no eligible stored reference exists, explain the verified path in text. Render a diagram only when Interpretation explicitly selects diagram; generate a mockup only on an explicit mockup request.",
+    "screenshot_requirement": "Keep the original source PNG private for OpenAI visual inspection. For a concrete navigation answer, a separate allow-listed, sanitized and readable copy may be displayed in GalleryBlock as a saved reference example when the screen matches the request and is eligible for the authenticated plan. Never call it the user’s current/live screen and never annotate it. A screenshot request must not trigger synthetic image generation. Do not generate UI mockups from text alone: until the image generator is explicitly source-conditioned with the same checked-in PNG, use the authentic saved GalleryBlock capture instead. If no eligible stored reference exists, explain the verified path in text. Render a diagram only when Interpretation explicitly selects diagram.",
 }
 
 APRIL_WEB_VISUAL_GUIDE = {
     "schema": "april.web_visual_guide.v1",
-    "purpose": "Understand the real April interface from private reading references and verified visible-control descriptions. Explain it in ordinary user language. Use text plus a matching sanitized GalleryBlock reference when it materially helps navigation; use a diagram only when Interpretation explicitly selects diagram, and an illustrative mockup only on an explicit mockup request. Never synthesize an image in response to a request for a real screenshot.",
+    "purpose": "Understand the real April interface from private reading references and verified visible-control descriptions. Explain it in ordinary user language. Use text plus a matching sanitized GalleryBlock reference when it materially helps navigation; use a diagram only when Interpretation explicitly selects diagram. Do not synthesize new UI images or mockups from text alone. Never synthesize an image in response to a request for a real screenshot.",
     "reference_policy": "Original screenshots are private reading references and are never attached directly. A separately vetted sanitized copy may be shown only through GalleryBlock as a clearly labelled saved example; it is not proof of the user's current account state and grants no permission to copy old personal/dynamic values.",
     "modes": {
         "text_only": "Explain the actual visible page/control in clear user language. For a concrete navigation request, the executor may separately add a matching sanitized reference gallery; this is not generated imagery.",
-        "illustrative_screen": "Only when the user explicitly asks for an illustrative UI mockup, reconstruct the selected visible layout from verified landmarks and labels. Mark it clearly as an illustration, never as a live screenshot. An image output flag alone is not sufficient for a UI mockup.",
+        "illustrative_screen": "Disabled until the image generator receives the exact checked-in IT Room PNG as a source image. Do not create text-only UI mockups; use the matching saved reference capture in GalleryBlock and label it as an example, never as the user's live screen.",
         "screen_diagram": "When Interpretation selects diagram, show the actual page/card/control structure or the ordered path between controls using readable labels and relationships, not internal module names.",
         "reference_gallery": "A matching sanitized IT Room capture may be shown as a saved example through GalleryBlock. Label it as a reference, not the current screen; never annotate it or infer live account state.",
         "authentic_screenshot": "Only a current screenshot explicitly supplied by the user or captured from the authorized live build may be annotated as the user’s actual screen. A stored reference gallery image is not a live capture."
@@ -4489,7 +4490,7 @@ APRIL_WEB_VISUAL_GUIDE = {
     "annotation_rules": [
         "Identify one exact target control and its parent screen before marking it.",
         "Read original APRIL_UI_VISUAL_EVIDENCE assets privately to understand page structure, card order, colors, spacing, visible words and visual hierarchy. Never attach an original source PNG; a separate allow-listed sanitized copy may be used only in the vetted GalleryBlock reference path.",
-        "Use the selected screen's verified visible title, exact labels, relative positions and action descriptions to explain the interface. Do not generate a new screen image unless the user explicitly requested an illustrative mockup; a matching stored capture may be reused only through the vetted GalleryBlock reference path.",
+        "Use the selected screen's verified visible title, exact labels, relative positions and action descriptions to explain the interface. Do not generate a new screen image from text alone; the image generator must first receive this exact source capture. Until then, reuse a matching stored capture only through the vetted GalleryBlock reference path.",
         "Do not include internal component names, room IDs, screen IDs, control IDs, Python module names or API implementation labels in generated visuals or normal user-facing explanations.",
         "For an illustrative screen, reproduce the visible structure and labels closely while replacing personal and dynamic values with neutral placeholders; label it as illustrative.",
         "For exact arrows/circles, require a current user-supplied or authorized live screenshot with actual geometry; never estimate pixel coordinates from internal low-resolution references.",
@@ -4693,7 +4694,15 @@ def select_april_ui_visual_evidence(query: str, plan: str = "unknown", limit: in
             continue
 
         record_plans = [str(x).lower() for x in record.get("plans", [])]
-        if safe_plan != "unknown" and record_plans and safe_plan not in record_plans:
+        # Video Wallet is a shared Free/Premium function. The Free profile
+        # screenshot is the only readable saved capture of its card; for a
+        # Premium viewer it may be used only as a reference to that shared card,
+        # never as proof of the viewer's plan or current wallet state.
+        shared_wallet_capture = bool(
+            record.get("id") == "profile.free.mobile"
+            and _is_video_wallet_purchase_query(normalized)
+        )
+        if safe_plan != "unknown" and record_plans and safe_plan not in record_plans and not shared_wallet_capture:
             continue
 
         row = json.loads(json.dumps(record, ensure_ascii=False))
@@ -5882,6 +5891,29 @@ def build_april_ui_reference_gallery(
         if not asset_id or asset_id in seen_asset_ids or not row.get("gallery_delivery_allowed"):
             continue
         title, caption = captions.get(screen_id, (str(row.get("screen_title") or "Экран April"), "Пример интерфейса April."))
+        wallet_reference = bool(
+            screen_id == "profile.free.mobile" and _is_video_wallet_purchase_query(query)
+        )
+        if wallet_reference:
+            wallet_copy = {
+                "ru": (
+                    "Подлинный сохранённый фрагмент карточки видеокошелька из профиля Free. "
+                    "Сам блок общий для Free и Premium; снимок показывает только его название, описание и кнопку. "
+                    "Он не подтверждает ваш тариф, подключение кошелька, баланс или доступность оплаты."
+                ),
+                "uk": (
+                    "Справжній збережений фрагмент картки відеогаманця з профілю Free. "
+                    "Сам блок спільний для Free і Premium; знімок показує лише його назву, опис і кнопку. "
+                    "Він не підтверджує ваш тариф, підключення гаманця, баланс або доступність оплати."
+                ),
+                "en": (
+                    "Authentic saved crop of the Video Wallet card from a Free profile. "
+                    "The card itself is shared by Free and Premium; this capture shows only its title, description and button. "
+                    "It does not confirm your plan, wallet connection, balance or payment availability."
+                ),
+            }
+            title = {"ru": "Карточка видеокошелька", "uk": "Картка відеогаманця", "en": "Video Wallet card"}[language]
+            caption = wallet_copy[language]
         # Unknown plan must remain unknown. Captures of Premium-only views are
         # clearly described as examples rather than personalized availability.
         captured_plan = str(row.get("captured_viewer_plan") or "").lower()
@@ -5906,9 +5938,30 @@ def build_april_ui_reference_gallery(
         width = int.from_bytes(raw_png[16:20], "big")
         height = int.from_bytes(raw_png[20:24], "big")
         expected = resolved.get("resolution") or []
-        if width < 260 or height < 500:
-            continue
         if isinstance(expected, (list, tuple)) and len(expected) == 2 and [width, height] != [int(expected[0]), int(expected[1])]:
+            continue
+        # The full profile capture is a narrow overview. For the shared Video
+        # Wallet card, deliver an authentic crop of the exact saved pixels rather
+        # than the entire profile or a generated imitation.
+        is_wallet_crop = bool(wallet_reference and screen_id == "profile.free.mobile")
+        if is_wallet_crop:
+            try:
+                from io import BytesIO
+                from PIL import Image
+                source_image = Image.open(BytesIO(raw_png)).convert("RGBA")
+                crop_box = (0, 925, min(width, 275), min(height, 1090))
+                if crop_box[2] - crop_box[0] >= 250 and crop_box[3] - crop_box[1] >= 120:
+                    cropped = source_image.crop(crop_box)
+                    buffer = BytesIO()
+                    cropped.save(buffer, format="PNG", optimize=True)
+                    raw_png = buffer.getvalue()
+                    width, height = cropped.size
+            except Exception:
+                # Fall back to the original verified screenshot, never a mockup.
+                width = int.from_bytes(raw_png[16:20], "big")
+                height = int.from_bytes(raw_png[20:24], "big")
+                is_wallet_crop = False
+        if width < 250 or (height < 120 if is_wallet_crop else height < 500):
             continue
         data_uri = "data:image/png;base64," + base64.b64encode(raw_png).decode("ascii")
         gallery_images.append({
@@ -5974,7 +6027,7 @@ APRIL_API_ARCHITECTURE = {
         "Do not expose APRIL_WEB_TO_BOT_TOKEN or any API secret to users; do not advise them to paste secrets into chat.",
         "Do not tell the user to browse /api/v1/chat in order to use a feature; their normal entry point is the Web UI.",
         "The attached repository shows architecture, not live service health, production credentials, or runtime entitlement for a particular account.",
-        "Original IT Room capture files remain private model references and are never attached directly. For a concrete April site-navigation request, a separate allow-listed, validated and sanitized copy may be delivered as a GalleryBlock reference image, clearly described as a saved example rather than the user's current/live screen. This reuse is not image generation. Default to text plus an eligible reference gallery when it materially helps; render a diagram only when Interpretation explicitly selected diagram. Create an illustrative reconstruction only when the user explicitly asked for an illustrative mockup; an image flag, generic 'show' or 'screenshot' wording cannot authorize it. Never fabricate or label a generated image as a real screenshot. Exact pixel annotations require a current user-supplied or authorized live capture.",
+        "Original IT Room capture files remain private model references for OpenAI visual inspection and are never attached directly. For a concrete April site-navigation request, a separate allow-listed, validated and sanitized copy may be delivered as a GalleryBlock reference image, clearly described as a saved example rather than the user's current/live screen. This reuse is not image generation. Default to text plus an eligible reference gallery when it materially helps; render a diagram only when Interpretation explicitly selected diagram. Do not generate a new UI screen or mockup from text alone: the image generator must first be wired to receive this same source screenshot as an image reference. Until then, use the authentic saved capture, even when a mockup is requested. Never fabricate or label a generated image as a real screenshot. Exact pixel annotations require a current user-supplied or authorized live capture.",
     ],
 }
 
@@ -6679,6 +6732,7 @@ _SITE_NO_DIAGRAM_RE = re.compile(
 )
 _SITE_EXPLICIT_DIAGRAM_RE = re.compile(r"(?:диаграмм\w*|схем\w*|diagram|flowchart)", re.IGNORECASE)
 _SITE_EXPLICIT_RASTER_REQUEST_RE = re.compile(
+    r"(?:пришл\w*|отправ\w*|скин\w*|дай\w*|предостав\w*|покаж\w*|send|share|attach|give|show)\s+(?:мне\s+|пожалуйста\s+)?(?:этот\s+|этот\s+самый\s+|реальн\w*\s+|настоящ\w*\s+)?(?:скриншот\w*|скрин\w*|снимок\s+экрана|screenshot\w*|screen\s*capture)(?:\s+(?:экрана\s+)?(?:профиля|кабинета|кошелька|видеокошелька|сообщества|истории))?|"
     r"(?:нарису\w*|созда\w*|сгенериру\w*|изобрази)\s+(?:мне\s+)?(?:реальн\w*\s+|настоящ\w*\s+|текущ\w*\s+)?(?:скриншот\w*|снимок\s+экрана|экран\w*\s+(?:april|април)|интерфейс\w*)|"
     r"(?:покажи\s+(?:это|путь|интерфейс|меню|куда).{0,70}на\s+(?:картинк\w*|изображени\w*|скриншот\w*))|"
     r"(?:покажи\s+(?:полный\s+)?(?:реальн\w*\s+)?(?:скриншот|снимок).{0,70}(?:реальн\w*|настоящ\w*|интерфейс|экран))|"
@@ -6696,6 +6750,10 @@ def _site_should_render_diagram(query: str, requested_outputs: Any = None) -> bo
     """The IT room may render a diagram only when Interpretation authorizes it."""
     low = str(query or "").lower().replace("ё", "е")
     if _SITE_NO_DIAGRAM_RE.search(low) or _is_social_acknowledgement_only(low):
+        return False
+    # In product help, "show me how" means a real interface reference, not an
+    # unsolicited flowchart. Keep SVG/diagram output for an explicit scheme request.
+    if not _SITE_EXPLICIT_DIAGRAM_RE.search(low):
         return False
     if not isinstance(requested_outputs, (list, tuple, set)):
         return False
@@ -7222,9 +7280,14 @@ def _active_site_ui_followup(interpretation: Any, query: str, recent_context: An
     screenshot_followup = bool(re.search(
         r"(?:скриншот\w*|скрин\w*|снимок\s+экрана|screenshot\w*|screen\s*capture)",
         str(query or ""), re.I,
-    ) and re.search(r"(?:покаж\w*|показ\w*|укаж\w*|show|point\s+out)", str(query or ""), re.I))
+    ) and re.search(
+        r"(?:покаж\w*|показ\w*|укаж\w*|пришл\w*|отправ\w*|скин\w*|дай\w*|предостав\w*|"
+        r"send|share|attach|give|show|point\s+out)",
+        str(query or ""), re.I,
+    ))
     contextual_question = bool(
-        features.get("context_dependent_question")
+        screenshot_followup
+        or features.get("context_dependent_question")
         or features.get("previous_assistant_output_reference")
         or features.get("strong_anaphoric_reference")
         or interaction.get("previous_answer_reference")
@@ -7425,7 +7488,7 @@ def _site_navigation_visual_brief(query: str, referenced_area_ids: Any = None) -
         "verified_routes": route_rows,
         "verified_controls": controls,
         "visual_rules": [
-            "A real-screenshot request is never permission to generate an image. Only an explicit request for an illustrative mockup may generate one; otherwise provide confirmed text or a diagram explicitly selected by Interpretation.",
+            "A real-screenshot request is never permission to generate an image. No UI mockup may be generated from text alone; provide the verified saved capture or confirmed text. Render a diagram only when Interpretation explicitly selected diagram.",
             "If Interpretation selects diagram, show either the real page/card/control structure or the navigation path, depending on the user's intended action.",
             "Use only exact visible labels, relative positions, verified paths and actions from the interface atlas.",
             "The original private reference image is never attached directly. A separate allow-listed, validated and sanitized copy may be shown in GalleryBlock only when it helps explain a concrete navigation route; label it as a saved example, never as the user's current/live account screen.",
@@ -7642,7 +7705,7 @@ def prepare_site_help_interpretation(
     contextual_ui_followup = _active_site_ui_followup(interpretation, query, recent_context)
     # Explicit visual requests about a named visible April screen are UI help too.
     # A request for an actual screenshot is still blocked from synthetic generation
-    # below; only an explicit illustrative-mockup request may use image generation.
+    # below; UI mockups remain blocked until the generator can consume a real source screenshot.
     explicit_mockup_requested = bool(re.search(
         r"(?:макет\w*|иллюстративн\w*\s+реконструкц\w*|создай\w*.{0,45}пример\s+экрана|illustrative\s+mockup|ui\s+mockup)",
         str(query or ""), re.I | re.S,
@@ -7720,6 +7783,68 @@ def prepare_site_help_interpretation(
     outputs = intent.get("requested_outputs")
     outputs = list(outputs) if isinstance(outputs, (list, tuple, set)) else []
     source_image_edit = _interpretation_has_concrete_image_edit(interpretation)
+    explicit_diagram_request = bool(_SITE_EXPLICIT_DIAGRAM_RE.search(str(query or "")))
+    if not explicit_diagram_request and not source_image_edit:
+        # Natural-language "покажи/расскажи как" was being interpreted as a
+        # diagram even though the user wanted to see the real web interface.
+        # Remove only the unsolicited diagram renderer; text plus a vetted
+        # screenshot gallery remains available. Explicit schemes are preserved.
+        diagram_aliases = {"diagram", "svg", "svgblock", "flowchart", "schematic", "layout"}
+        outputs = [
+            value for value in outputs
+            if _text(value).strip().lower().replace("-", "_") not in diagram_aliases
+        ]
+        intent["requested_outputs"] = outputs or ["text"]
+        top_outputs = interpretation.get("requested_outputs")
+        if isinstance(top_outputs, list):
+            interpretation["requested_outputs"] = [
+                value for value in top_outputs
+                if _text(value).strip().lower().replace("-", "_") not in diagram_aliases
+            ] or ["text"]
+        def _clean_unrequested_ui_visual_outputs(step: Any) -> None:
+            if not isinstance(step, dict):
+                return
+            holders = [step]
+            for contract_key in ("action_contract", "output_contract", "visual_contract"):
+                contract = step.get(contract_key)
+                if isinstance(contract, dict):
+                    holders.append(contract)
+            blocked = {"image", "photo", "picture", "gallery", "generated_image", "image_gallery"}
+            if not explicit_diagram_request:
+                blocked.update(diagram_aliases)
+            for holder in holders:
+                step_outputs = holder.get("output_types")
+                if isinstance(step_outputs, list):
+                    holder["output_types"] = [
+                        value for value in step_outputs
+                        if _text(value).strip().lower().replace("-", "_") not in blocked
+                    ] or ["text"]
+                # These flags are renderer hints, not independent permission.
+                if "wants_image" in holder:
+                    holder["wants_image"] = False
+                if "image_operation" in holder:
+                    holder["image_operation"] = "none"
+                if "image_generation_blocked" in holder:
+                    holder["image_generation_blocked"] = True
+                if "image_output_permission" in holder:
+                    holder["image_output_permission"] = False
+                if not explicit_diagram_request:
+                    if "wants_diagram" in holder:
+                        holder["wants_diagram"] = False
+                    if "diagram_required" in holder:
+                        holder["diagram_required"] = False
+
+        for sequence_owner in (
+            interpretation,
+            interpretation.get("request_structure") if isinstance(interpretation.get("request_structure"), dict) else {},
+        ):
+            sequence = sequence_owner.get("question_sequence") if isinstance(sequence_owner, dict) else None
+            if isinstance(sequence, list):
+                for step in sequence:
+                    _clean_unrequested_ui_visual_outputs(step)
+        if isinstance(question_sequence, list):
+            for step in question_sequence:
+                _clean_unrequested_ui_visual_outputs(step)
     navigation_visual_request = _site_should_render_diagram(query, outputs)
     # Prior dialogue may resolve the target/control, but must never authorize a
     # renderer that the current Interpretation plan did not request.
@@ -7773,10 +7898,19 @@ def prepare_site_help_interpretation(
         }
         intent["site_navigation_context_search_query"] = _text(contextual_ui_followup.get("context_search_query"))[:1800]
     intent["adaptive_visual_policy"] = False
-    if explicit_raster_requested and not source_image_edit and not explicit_mockup_requested:
-        # A request for a screenshot means a real captured screen, not permission
-        # to fabricate a raster mockup. The private evidence is for reading only.
-        intent["real_screenshot_unavailable"] = True  # No current/live capture; a stored reference gallery may still be shown.
+    # A text-only GPT Image prompt cannot guarantee an authentic April UI. The
+    # current generator handoff is not source-conditioned with the checked-in IT
+    # Room PNG, so block every synthetic UI image/mockup until that exact source
+    # image is passed to the image-edit endpoint. Genuine edits of user-supplied
+    # images remain on their separately authorized path.
+    block_synthetic_ui_image = bool(not source_image_edit)
+    if explicit_mockup_requested and not source_image_edit:
+        intent["ui_mockup_generation_blocked_until_source_conditioned"] = True
+    if block_synthetic_ui_image:
+        if explicit_raster_requested:
+            # There is no live capture of this user's active session, but a stored
+            # verified screenshot may still be delivered separately in GalleryBlock.
+            intent["real_screenshot_unavailable"] = True
         intent["stored_reference_gallery_allowed"] = True
         intent["image_generation_blocked"] = True
         intent["image_output_permission"] = False
@@ -7786,7 +7920,15 @@ def prepare_site_help_interpretation(
         intent["requested_outputs"] = [
             _text(value).lower() for value in outputs
             if _text(value).lower() not in {"image", "photo", "picture", "gallery"}
+            and (explicit_diagram_request or _text(value).lower().replace("-", "_") not in {"diagram", "svg", "svgblock", "flowchart", "schematic", "layout"})
         ] or ["text"]
+        top_outputs = interpretation.get("requested_outputs")
+        if isinstance(top_outputs, list):
+            interpretation["requested_outputs"] = [
+                _text(value).lower() for value in top_outputs
+                if _text(value).lower() not in {"image", "photo", "picture", "gallery"}
+                and (explicit_diagram_request or _text(value).lower().replace("-", "_") not in {"diagram", "svg", "svgblock", "flowchart", "schematic", "layout"})
+            ] or ["text"]
         if _text(intent.get("task")).lower() in {"generate_image", "image_generation", "create_image"}:
             intent["task"] = "answer_request"
         intent["image_operation"] = "none"
@@ -7799,17 +7941,33 @@ def prepare_site_help_interpretation(
                         continue
                     step_outputs = step.get("output_types")
                     if isinstance(step_outputs, list):
-                        step["output_types"] = [value for value in step_outputs if _text(value).lower() not in {"image", "photo", "picture", "gallery"}] or ["text"]
+                        step["output_types"] = [
+                            value for value in step_outputs
+                            if _text(value).lower() not in {"image", "photo", "picture", "gallery"}
+                            and (explicit_diagram_request or _text(value).lower().replace("-", "_") not in {"diagram", "svg", "svgblock", "flowchart", "schematic", "layout"})
+                        ] or ["text"]
                     if _text(step.get("task")).lower() in {"generate_image", "image_generation", "create_image"}:
                         step["task"] = "answer_request"
+        if isinstance(question_sequence, list):
+            for step in question_sequence:
+                if not isinstance(step, dict):
+                    continue
+                if isinstance(step.get("output_types"), list):
+                    step["output_types"] = [
+                        value for value in step["output_types"]
+                        if _text(value).lower() not in {"image", "photo", "picture", "gallery"}
+                        and (explicit_diagram_request or _text(value).lower().replace("-", "_") not in {"diagram", "svg", "svgblock", "flowchart", "schematic", "layout"})
+                    ] or ["text"]
+                if _text(step.get("task")).lower() in {"generate_image", "image_generation", "create_image"}:
+                    step["task"] = "answer_request"
         visual["generation_required"] = False
         visual["wants_image"] = False
         visual["image_generation_blocked"] = True
         visual["ui_visualization_mode"] = "text_plus_reference_gallery"
         visual.pop("premium_ui_visual_reconstruction", None)
         intent["real_screenshot_policy"] = (
-            "Do not generate or describe an invented screenshot. Use confirmed visible labels and controls in the explanation. A matching sanitized stored reference may be shown separately in GalleryBlock as an example, never as the user’s live screen. "
-            "Annotate only a current user-supplied or authorized live capture with known geometry; invite the user to attach a screenshot only when exact pixel-level marking is required."
+            "Do not fabricate an April screen. For product navigation, use the real saved IT Room capture in a separate GalleryBlock when a matching sanitized asset exists; OpenAI may inspect that private source image for labels and layout, but must never expose it as a live capture. "
+            "Do not generate a UI raster or mockup from text alone. The image generator is not yet source-conditioned with this same screenshot; use the authentic saved capture until that handoff exists. Annotate only a current user-supplied or authorized live capture with known geometry."
         )
     caps = interpretation.get("routing_capabilities")
     caps = list(caps) if isinstance(caps, (list, tuple, set)) else []
@@ -8619,7 +8777,8 @@ def _site_navigation_map_requested(machine_request: Any) -> bool:
     website routes or a route diagram into the answer.
     """
     raw_query = _current_user_query(machine_request)
-    query, removed_negative_clause = _effective_site_help_query(raw_query)
+    contextual_query = _site_ui_context_query(machine_request) or raw_query
+    query, removed_negative_clause = _effective_site_help_query(contextual_query)
     low = str(query or "").strip().lower().replace("ё", "е")
     if not low or removed_negative_clause:
         return False
@@ -8638,7 +8797,10 @@ def _site_navigation_map_requested(machine_request: Any) -> bool:
     explicit_attachment_guide = _is_attachment_instruction_query(low)
     explicit_plan_navigation = _is_april_premium_navigation_query(low)
     explicit_wallet_navigation = _is_video_wallet_purchase_query(low) and bool(re.search(
-        r"(?:куда\s+(?:зайти|нажать)|где\s+(?:купить|пополнить|найти)|как\s+(?:купить|пополнить)|купить|пополнить|where\s+to|how\s+to\s+(?:buy|purchase))",
+        r"(?:куда\s+(?:зайти|нажать)|где\s+(?:купить|пополнить|найти|включить|подключить)|"
+        r"как\s+(?:купить|пополнить|включить|подключить|найти|открыть)|"
+        r"купить|пополнить|включить|подключить|покаж\w*|пришл\w*|отправ\w*|скин\w*|скриншот\w*|"
+        r"where\s+to|how\s+to\s+(?:buy|purchase|enable|connect|open)|send|share|screenshot)",
         low, re.I,
     ))
     if explicit_ui_navigation or explicit_site_map or explicit_attachment_guide or explicit_plan_navigation or explicit_wallet_navigation:
@@ -10199,7 +10361,9 @@ def get_context(machine_request: MachineRequest | Dict[str, Any] | None = None) 
         context["site_ui_visual_evidence"] = select_april_ui_visual_evidence(effective_query, plan=_april_request_plan(machine_request), limit=8)
         _function_screen_map = {
             "settings_plan_payment": {"profile_plan"}, "settings_premium_packages": {"profile_plan"},
-            "settings_video_wallet": {"profile_video_wallet"}, "community_friend_manage": {"community_feed"},
+            # The wallet card is embedded in the profile page, not a separate page.
+            "settings_video_wallet": {"profile.free.mobile", "profile.premium.mobile", "profile_video_wallet"},
+            "community_friend_manage": {"community_feed"},
             "community_search_members": {"community_feed"}, "history_resume": {"history_list"},
             "support_send_ticket": {"support_room"}, "help_article_navigation": {"help_information"},
             "account_delete": {"account_deletion"},
@@ -10272,9 +10436,162 @@ def get_context(machine_request: MachineRequest | Dict[str, Any] | None = None) 
     return context
 
 
+
+def _attach_april_private_ui_vision_references(
+    machine_request: Any,
+    screen_rows: Any,
+    *,
+    max_images: int = 1,
+) -> int:
+    """Attach allow-listed IT Room screenshots to OpenAI as private vision context.
+
+    The PNGs are read-only evidence for label/layout understanding. They are not
+    user uploads, edit sources, generated assets or directly visible response media.
+    """
+    if max_images <= 0 or not isinstance(screen_rows, list):
+        return 0
+    request_map = _april_request_mapping(machine_request)
+    visual = request_map.get("visual_context")
+    if not isinstance(visual, dict):
+        visual = {}
+        if isinstance(machine_request, dict):
+            machine_request["visual_context"] = visual
+        else:
+            try:
+                machine_request.visual_context = visual
+            except Exception:
+                return 0
+    items = visual.get("items")
+    if not isinstance(items, list):
+        items = []
+        visual["items"] = items
+
+    existing_ids = {
+        _text(item.get("private_reference_asset_id"))
+        for item in items
+        if isinstance(item, dict) and item.get("internal_reference_only")
+    }
+    existing_ids.discard("")
+    added = 0
+    query = _site_ui_context_query(machine_request) or _current_user_query(machine_request)
+    wallet_query = _is_video_wallet_purchase_query(query)
+    ordered_rows = [row for row in screen_rows if isinstance(row, dict)]
+    if wallet_query:
+        ordered_rows.sort(key=lambda row: 0 if _text(row.get("id")) == "profile.free.mobile" else 1)
+
+    for row in ordered_rows:
+        if added >= max_images:
+            break
+        asset_id = _text(row.get("screenshot_asset_ref"))
+        if not asset_id or asset_id in existing_ids:
+            continue
+        try:
+            resolved = resolve_april_ui_screenshot(asset_id)
+            if not resolved.get("exists") or not resolved.get("path"):
+                continue
+            image_path = Path(str(resolved["path"])).resolve()
+            asset_dir = image_path.parent.resolve()
+            # Confine every read to the installed screenshot evidence directory.
+            expected_dir = (Path(__file__).resolve().parent / "assets" / "it_room" / "screenshots").resolve()
+            if asset_dir != expected_dir:
+                image_path.relative_to(expected_dir)
+            else:
+                image_path.relative_to(asset_dir)
+            if not image_path.is_file():
+                continue
+            size = image_path.stat().st_size
+            if size <= 24 or size > 1_500_000:
+                continue
+            raw = image_path.read_bytes()
+            if len(raw) < 24 or not raw.startswith(b"\x89PNG\r\n\x1a\n"):
+                continue
+            width = int.from_bytes(raw[16:20], "big")
+            height = int.from_bytes(raw[20:24], "big")
+            expected = resolved.get("resolution") or row.get("viewport") or {}
+            if isinstance(expected, dict):
+                ew, eh = int(expected.get("width") or 0), int(expected.get("height") or 0)
+            elif isinstance(expected, (list, tuple)) and len(expected) >= 2:
+                ew, eh = int(expected[0]), int(expected[1])
+            else:
+                ew = eh = 0
+            if ew and eh and (width, height) != (ew, eh):
+                continue
+
+            is_shared_wallet_capture = bool(wallet_query and _text(row.get("id")) == "profile.free.mobile")
+            summary = (
+                "PRIVATE APRIL IT ROOM SCREENSHOT. Analyze the actual saved web-interface capture as visual evidence. "
+                "Read only real labels, card structure, order and relative placement. Do not invent controls or UI. "
+                "This is a stored example, not the current user's live screen; ignore account identifiers, plan badge, balances, prices and any dynamic values. "
+                "Never display this private source directly, never edit it, and never use it as a generated-image source."
+            )
+            if is_shared_wallet_capture:
+                summary += (
+                    " This capture is from a Free profile; use it only to identify the shared Video Wallet card, "
+                    "which the source catalog describes as available to Free and Premium. Do not infer that the current viewer is on Free."
+                )
+            items.append({
+                "type": "input_image",
+                "image_url": "data:image/png;base64," + base64.b64encode(raw).decode("ascii"),
+                "filename": f"private-april-ui-reference-{added + 1}.png",
+                "source_type": "private_april_ui_reference",
+                "mime_type": "image/png",
+                "sequence_index": -1000 + added,
+                "recalled_from_memory": False,
+                "asset_role": "internal_reference",
+                "internal_reference_only": True,
+                "never_use_as_edit_source": True,
+                "never_attach_to_answer": True,
+                "private_reference_asset_id": asset_id,
+                "analysis_summary": summary,
+                "width": width,
+                "height": height,
+            })
+            existing_ids.add(asset_id)
+            added += 1
+        except (OSError, ValueError, TypeError, OverflowError):
+            continue
+        except Exception:
+            # Missing/invalid screenshot evidence must never break a text answer.
+            continue
+
+    private_count = sum(
+        1 for item in items
+        if isinstance(item, dict) and item.get("internal_reference_only")
+    )
+    user_image_count = sum(
+        1 for item in items
+        if isinstance(item, dict)
+        and not item.get("internal_reference_only")
+        and _text(item.get("asset_role")).lower() != "internal_reference"
+    )
+    visual["has_private_ui_reference_images"] = private_count > 0
+    visual["has_input_images"] = user_image_count > 0
+    visual["private_ui_reference_count"] = private_count
+    return added
+
+
 def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any]:
     context = get_context(machine_request)
     help_active = bool(context.get("site_help_requested"))
+    if help_active:
+        visual_selection = context.get("site_ui_visual_evidence") if isinstance(context.get("site_ui_visual_evidence"), dict) else {}
+        visual_rows = visual_selection.get("screens") if isinstance(visual_selection.get("screens"), list) else []
+        private_added = _attach_april_private_ui_vision_references(
+            machine_request, visual_rows, max_images=1
+        )
+        visual_context = _april_request_mapping(machine_request).get("visual_context")
+        private_count = sum(
+            1 for item in (visual_context.get("items") or [])
+            if isinstance(item, dict) and item.get("internal_reference_only")
+        ) if isinstance(visual_context, dict) else 0
+        context["site_ui_private_vision_reference"] = {
+            "attached": bool(private_count),
+            "newly_attached": int(private_added),
+            "count": int(private_count),
+            "source": "allow_listed_it_room_screenshot",
+            "not_user_upload": True,
+            "not_user_visible": True,
+        }
     prompt_fragments = [
         "Use secure, maintainable software-engineering practices.",
         "Return machine-readable IT contribution, not a user-visible answer by itself.",
@@ -10288,7 +10605,7 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
             "Use site_ui_search, site_ui_screen_registry, site_ui_screenshot_evidence, site_ui_visual_evidence, site_function_catalog and web_interface_guide together. The web_interface_guide contains the source-derived full-page atlas, individually addressable page controls, all normalized legacy function records, response-renderer controls (graph/table/gallery/video/code/file/diagram), navigation edges, responsive appearance landmarks, capture states, the screen/control/flow/screenshot documentation standard and both tariff branches. When web_help_article_content is present, quote/paraphrase only the selected article/FAQ copy and preserve its draft/future/not-yet-available notices. First select the exact current control/function; then use its parent screen and visual landmarks for the surrounding interface and its function record for the click sequence. Do not substitute lexical matches that belong to another page. Include only the controls needed for this request; never list unrelated sections just because they share a page.",
             "For every interface-help answer, follow site_ui_help_playbook.required_answer_order as a human explanation: identify the screen/function by its visible user-facing name, describe where it is on the screen, explain what the function does, give numbered actions, state the expected result and next step, then mention only relevant access limits. Internal route paths, query strings, API paths and source identifiers are lookup data only and must never appear in normal user-facing copy. If the user asks what a button does, explain that control itself before giving navigation.",
             "For a non-responsive/grey/unclickable control, use site_ui_help_playbook.troubleshooting. Resolve the specific control from the current query/active UI context. If it cannot be identified, do not guess: give only safe general checks and ask for one screenshot showing the control and its page. Do not advise repeated clicks on payment, publishing, or account-deletion buttons.",
-            "If the user asks where to click, explain the verified function and visible labels in text, and attach a matching sanitized GalleryBlock reference when a readable, plan-compatible capture exists. The gallery is a saved example, not the user’s live screen. Annotate only an exact current/user-supplied capture with known geometry. Use a navigation diagram only when Interpretation explicitly selects diagram. Never substitute an illustrative reconstruction for a requested real screenshot; generate a mockup only when explicitly requested. Never claim to see the user’s current screen.",
+            "If the user asks where to click, explain the verified function and visible labels in text, and attach a matching sanitized GalleryBlock reference when a readable, plan-compatible capture exists. The gallery is a saved example, not the user’s live screen. Annotate only an exact current/user-supplied capture with known geometry. Use a navigation diagram only when Interpretation explicitly selects diagram. Never substitute an illustrative reconstruction for a requested real screenshot. Do not generate any new UI screenshot or mockup from text alone; the image generator has not been given a source-conditioned reference-image handoff. Use the authentic GalleryBlock capture instead, and never claim to see the user’s current screen.",
             "For every requested function, explain: exact starting page and how to reach it, relative screen position, visible button/field label, what it does, why the user goes there, ordered click/input steps, expected result, availability/plan conditions and important limits.",
             "Do not print or link a relative page path. Refer to the destination by its function name in the user's language (for example, «Личный кабинет», «Сообщество», «История диалогов», «Справка и информация»). Distinguish opening a section from performing an action inside it and from sending/sharing content to another person. Never replace actual control instructions with vague wording such as 'open settings and find the plan'.",
             "When the user asks to be guided or asks what to click, answer with the actual visible April interface and the functional name of the destination, never its internal URL. Do not output a room/function list, generic inventory or backend route names in place of controls. Localize interface labels into the user's language; retain an English label only when it is essential to match a label visible in the supplied screenshot, and immediately explain its meaning. Distinguish purchases: Premium subscription packages are in the profile's «Текущий тариф» card, while April video credits are a separate «Видеокошелёк» function opened with «Подключить видеокошелёк». Never confuse the wallet with Premium. Use the video_wallet knowledge context; package amount and credit quantity must come from the actual checkout, and a balance update is complete only after gateway confirmation. The «Тарифы и оплата» help article is informational, not a purchase button.",
@@ -10298,7 +10615,7 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
             "If a page is marked empty/unimplemented, state that limitation and offer the verified fallback route.",
             "Explain the complete user path: starting screen, exact visible control/card, click action, expected next screen, and what to do next. Keep each step short and numbered; describe back-navigation if the user gets lost.",
             "Handle every sub-request in a multi-part user message separately and in the order asked; keep its target, action, constraints and expected result together.",
-            "Private model-reference images are never attached directly. User-visible reference images must be separately built by the vetted sanitized GalleryBlock path and clearly labelled as saved examples, not live captures. A real-screenshot request never authorizes synthetic image generation. Render a diagram only when Interpretation selected diagram. Generate a mockup only when the user explicitly requests an illustrative mockup. For precise pixel annotation, require a current user-supplied screenshot.",
+            "Private model-reference images are never attached directly. User-visible reference images must be separately built by the vetted sanitized GalleryBlock path and clearly labelled as saved examples, not live captures. A real-screenshot request never authorizes synthetic image generation. Render a diagram only when Interpretation selected diagram. Do not generate a UI mockup from text alone; use the authentic GalleryBlock capture until a source-conditioned image-generation handoff is implemented. For precise pixel annotation, require a current user-supplied screenshot.",
             "When asked about API, clearly separate the user-facing page (/) from internal transport endpoints (/api/chat and canonical /api/v1/chat); never instruct a user to click an API endpoint and never expose service tokens.",
             "When asked who created April, report only what the repository confirms: the policy/terms archive lists a contact email but explicitly says the legal operator name is still missing. Do not invent an individual or company.",
             "Use the query catalogue to resolve colloquial/inflected phrasing, but do not expose the thousands-case catalogue to the model or claim every route was verified in production.",
@@ -10332,6 +10649,7 @@ def build_machine_contribution(machine_request: MachineRequest) -> Dict[str, Any
                 "For pixel-accurate arrows/circles, require a current user-supplied screenshot. Do not invent x/y coordinates from relative prose. A standard route-help answer uses localized function names and numbered steps, not links or raw route strings. Pair any reference gallery image with its function name, ordered action and expected result.",
                 "The UI atlas is versioned source knowledge. If a control is not present in the selected screen record, do not invent it. If route/state depends on login, plan, payment gateway, feature flag or backend response, explain the condition explicitly.",
                 "Keep Video Wallet separate from CURRENT PLAN and Premium package checkout. Read actual balance, price and credit quantity only from the current wallet/order payload; never reuse example prices or assumed credit amounts.",
+            "When a private IT Room screenshot reference is present, actually inspect that image as source evidence before answering: ground the visible card names, text, position, order and color in the supplied screenshot. Never say you cannot see the stored UI reference. Do not invent details not visible in it, and ignore account-specific/dynamic values. For requests such as 'send/show the screenshot', use the approved GalleryBlock built from the same stored source capture; do not invoke GPT Image or another image generator. The image attached to the Provider is private vision input only; the GalleryBlock is a separate, explicitly cropped/validated real capture.",
             ])
         if context.get("user_visible_interface_guide"):
             prompt_fragments.append("Use user_visible_interface_guide for all user-facing descriptions of the actual April interface. Lead with what the function does and how the user benefits; then explain where to find it, the visible control, steps and expected result. Use the user's language for section/function names. Keep internal IDs, raw URLs, route paths and implementation details out of the answer. A matching sanitized example screenshot may appear separately in GalleryBlock; never fabricate one.")
