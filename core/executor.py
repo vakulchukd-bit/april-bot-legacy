@@ -133,6 +133,66 @@ def _text(value: Any) -> str:
     return str(value or "").strip()
 
 
+_EXTERNAL_LOOKUP_ACTION = re.compile(
+    r"(?:найд\w*|поищ\w*|посмотр\w*|проверь\w*|провер\w*|узнай\w*|открой\w*|"
+    r"дай\s+(?:мне\s+)?ссылк\w*|пришли\s+ссылк\w*|найти\s+ссылк\w*|"
+    r"search|look\s+up|check\s+(?:the\s+)?site|open\s+(?:the\s+)?site)",
+    re.IGNORECASE,
+)
+_EXTERNAL_LOOKUP_TARGET = re.compile(
+    r"(?:интернет\w*|в\s+сет\w*|сайт\w*|веб[- ]?сайт\w*|домен\w*|официальн\w*|источник\w*|"
+    r"ссылк\w*|страниц\w*|онлайн|web|website|domain|source|\bdtek\b|дтек|дтэк|детэк|детек|"
+    r"укренерг\w*|обленерг\w*|apple|google|telegram|monobank|privatbank)",
+    re.IGNORECASE,
+)
+_APRIL_INTERNAL_UI_TARGET = re.compile(
+    r"(?:\bаприл\w*|\bapril\b).{0,70}(?:интерфейс|кабинет|истори\w*|кнопк\w*|страниц\w*|веб[- ]?приложен\w*)|"
+    r"(?:интерфейс|кабинет|истори\w*|кнопк\w*).{0,70}(?:\bаприл\w*|\bapril\b)",
+    re.IGNORECASE,
+)
+
+
+def _looks_like_external_web_lookup(value: Any) -> bool:
+    """Detect explicit requests to consult public websites, not April's own UI map."""
+    text = _text(value)
+    if not text or _APRIL_INTERNAL_UI_TARGET.search(text):
+        return False
+    if re.search(r"(?i)https?://|\bwww\.|\b[a-z0-9.-]+\.(?:com|org|net|ua|gov|info|io|co\.[a-z]{2})\b", text):
+        return True
+    return bool(_EXTERNAL_LOOKUP_ACTION.search(text) and _EXTERNAL_LOOKUP_TARGET.search(text))
+
+
+def _is_generic_link_followup(value: Any) -> bool:
+    text = _text(value).lower().replace("ё", "е")
+    return bool(re.fullmatch(
+        r"\s*(?:а\s+)?(?:дай|пришли|скинь|покажи|найди|где)\s+(?:мне\s+)?(?:эту\s+)?ссылк\w*\s*[.!?…]*\s*",
+        text, re.IGNORECASE,
+    ))
+
+
+def _selected_external_web_query(dialogue_context: dict[str, Any]) -> str:
+    """Find the selected prior USER request that established an external-site lookup."""
+    pairs = dialogue_context.get("selected_pairs") if isinstance(dialogue_context.get("selected_pairs"), list) else []
+    recent = dialogue_context.get("recent_exchange_window") if isinstance(dialogue_context.get("recent_exchange_window"), list) else []
+    candidates: list[str] = []
+    for pair in [*pairs, *recent]:
+        if not isinstance(pair, dict):
+            continue
+        for key in ("source_user_text", "user_request", "user_text", "user"):
+            candidate = _text(pair.get(key))
+            if candidate:
+                candidates.append(candidate)
+        digest = pair.get("branch_digest") if isinstance(pair.get("branch_digest"), dict) else {}
+        for step in digest.get("steps") or []:
+            if isinstance(step, dict):
+                candidate = _text(step.get("source_user_text_verbatim") or step.get("user_request"))
+                if candidate:
+                    candidates.append(candidate)
+    for candidate in candidates[:12]:
+        if _looks_like_external_web_lookup(candidate):
+            return candidate[:700]
+    return ""
+
 def _localized_video_status(language: Any, status: str, **values: Any) -> str:
     """Static, zero-network localization for video workflow status messages."""
     key = _text(language).lower().replace("_", "-").split("-", 1)[0]
@@ -2413,6 +2473,8 @@ async def execute(
             )
             direct_site_help_turn = bool(_is_site_help_query(current_text)) and not bool(
                 semantic_interpretation.get("history_request") or _repair_turn
+                or _looks_like_external_web_lookup(current_text)
+                or _is_generic_link_followup(current_text)
             )
         except Exception as _site_detect_error:
             _apr_timing_log("site_help_fast_path_detection_failed", None, error=type(_site_detect_error).__name__)
@@ -3393,6 +3455,25 @@ async def execute(
         last_turn_link["interpretive_classification"] = _text(transition_analysis.get("classification"))[:48]
         last_turn_link["response_strategy"] = _text(transition_analysis.get("response_strategy"))[:48]
         last_turn_link["continuation_summary"] = _text(transition_analysis.get("continuation_summary"))[:760]
+    # Public-site lookup is separate from April's private IT Room catalogue.
+    # A short follow-up such as "дай ссылку" inherits the selected source request,
+    # then re-searches the web instead of reusing an unverified URL from an answer.
+    external_web_search_query = ""
+    if _looks_like_external_web_lookup(current_text):
+        external_web_search_query = current_text[:700]
+    elif _is_generic_link_followup(current_text):
+        external_web_search_query = _selected_external_web_query(dialogue_context)
+    external_web_search = bool(external_web_search_query)
+    if external_web_search:
+        _apr_timing_log(
+            "external_web_search_route_selected", None,
+            user_key=_apr_diag_ref(uid),
+            message_key=_apr_diag_ref(identity.get("message_id")),
+            required=True,
+            query_chars=len(external_web_search_query),
+            inherited_from_selected_dialogue=not _looks_like_external_web_lookup(current_text),
+        )
+
     interpretation_memory = dict(dialogue_context)
     interpretation_memory["dialogue_transition_analysis"] = transition_analysis
     interpretation_memory["restored_assets"] = [
@@ -3417,18 +3498,39 @@ async def execute(
     question_sequence = _apply_video_intent_contract(
         interpretation, video_plan, question_sequence, original or current_text,
     )
+    if external_web_search:
+        _web_intent = interpretation.setdefault("intent", {})
+        if isinstance(_web_intent, dict):
+            _web_outputs = list(_web_intent.get("requested_outputs") or ["text"])
+            for _web_output in ("text", "link"):
+                if _web_output not in _web_outputs:
+                    _web_outputs.append(_web_output)
+            _web_intent["requested_outputs"] = _web_outputs
+            _web_intent["wants_links"] = True
+            _web_intent["external_web_search_required"] = True
+        interpretation["requested_outputs"] = list(_web_intent.get("requested_outputs") or ["text", "link"])
+        _web_structure = interpretation.setdefault("request_structure", {})
+        if isinstance(_web_structure, dict):
+            for _web_step in question_sequence:
+                if isinstance(_web_step, dict):
+                    _step_outputs = list(_web_step.get("output_types") or ["text"])
+                    if "link" not in _step_outputs:
+                        _step_outputs.append("link")
+                    _web_step["output_types"] = _step_outputs
+            _web_structure["question_sequence"] = question_sequence
     # C.World owns physical-world navigation. Resolve route endpoints before media
     # quota reservation so a request for a map is never sent to artistic image
     # generation or the diagram-repair loop. Follow-ups read only selected USER
     # messages from the active dialogue branch, never prior assistant prose.
     world_navigation_plan = None
     try:
-        from blocks.C_WORLD_ROOM import resolve_navigation_plan as _resolve_world_navigation_plan
-        _selected_user_pairs = dialogue_context.get("selected_pairs") if isinstance(dialogue_context.get("selected_pairs"), list) else []
-        _selected_user_pairs = list(_selected_user_pairs) + [
-            item for item in (dialogue_context.get("recent_exchange_window") or []) if isinstance(item, dict)
-        ]
-        world_navigation_plan = _resolve_world_navigation_plan(original or current_text, _selected_user_pairs)
+        if not external_web_search:
+            from blocks.C_WORLD_ROOM import resolve_navigation_plan as _resolve_world_navigation_plan
+            _selected_user_pairs = dialogue_context.get("selected_pairs") if isinstance(dialogue_context.get("selected_pairs"), list) else []
+            _selected_user_pairs = list(_selected_user_pairs) + [
+                item for item in (dialogue_context.get("recent_exchange_window") or []) if isinstance(item, dict)
+            ]
+            world_navigation_plan = _resolve_world_navigation_plan(original or current_text, _selected_user_pairs)
         if isinstance(world_navigation_plan, dict):
             _world_intent = interpretation.setdefault("intent", {})
             if isinstance(_world_intent, dict):
@@ -3462,11 +3564,12 @@ async def execute(
     # It supplies private route/control knowledge; the user gets a localized
     # function explanation and, when available, a sanitized GalleryBlock example.
     # A diagram remains subject to Interpretation's explicit output allow-list.
-    try:
-        from blocks.C_IT_ROOM import prepare_site_help_interpretation as _prepare_site_help_interpretation
-        _prepare_site_help_interpretation(interpretation, current_text, question_sequence, dialogue_context)
-    except Exception as _site_interpretation_error:
-        _apr_timing_log("site_help_interpretation_unavailable", None, error=type(_site_interpretation_error).__name__)
+    if not external_web_search:
+        try:
+            from blocks.C_IT_ROOM import prepare_site_help_interpretation as _prepare_site_help_interpretation
+            _prepare_site_help_interpretation(interpretation, current_text, question_sequence, dialogue_context)
+        except Exception as _site_interpretation_error:
+            _apr_timing_log("site_help_interpretation_unavailable", None, error=type(_site_interpretation_error).__name__)
 
     # Bind the user's preferred display name to the already-authenticated ID.
     # This is prompt metadata only: it does not alter stored message text,
@@ -3603,6 +3706,13 @@ async def execute(
             )
 
     selected_rooms = _select_rooms(interpretation)
+    if external_web_search:
+        # Public website lookup is an OpenAI web_search task, never April's own
+        # interface knowledge room or a local/world navigation shortcut.
+        selected_rooms = [
+            room for room in selected_rooms
+            if _text(room.get("room_id") or room.get("id") or room.get("name")).upper() not in {"IT_ROOM", "C_IT_ROOM", "CIT_ROOM"}
+        ]
     render_plan = _renderer_plan(interpretation, selected_rooms)
 
     identity["flow_id"] = _text(identity["flow_id"])
@@ -3689,6 +3799,14 @@ async def execute(
             "interpretation_id": identity["interpretation_id"],
             "selected_rooms": selected_rooms,
             "render_plan": render_plan,
+            "external_web_search": external_web_search,
+            "web_search_required": external_web_search,
+            "web_search_query": external_web_search_query,
+            "web_search_context": (
+                f"The current user message is: {_text(current_text)[:180]}. "
+                f"The selected original public-web request is: {external_web_search_query[:700]}. "
+                "Search for that original subject and return actual source URLs; do not reuse guessed or prior unverified URLs."
+            ) if external_web_search else "",
             "provider_context_plan": {
                 "relation": dialogue_context["relation"],
                 "current_request": current_text,
@@ -3781,30 +3899,27 @@ async def execute(
         request.routing["authenticated_plan"] = _authenticated_ui_plan
     if isinstance(request.constraints, dict):
         request.constraints["authenticated_plan"] = _authenticated_ui_plan
-    try:
-        from blocks.C_IT_ROOM import (
-            build_machine_contribution as _build_it_room_contribution,
-            apply_active_site_ui_context_to_machine_request as _apply_site_ui_context_anchor,
-        )
-        _apply_site_ui_context_anchor(request)
-        _it_contribution = _build_it_room_contribution(request)
-        _it_context = _it_contribution.get("knowledge_context") if isinstance(_it_contribution, dict) else None
-        if isinstance(_it_context, dict) and _it_context.get("site_help_requested"):
-            request.routing["site_help_requested"] = True
-            # The room's prompt fragments are the user-facing response contract.
-            # Carry them beside the verified catalogue so the provider can explain
-            # the actual controls naturally instead of treating the room as a renderer.
-            _it_context["response_guidance"] = list(_it_contribution.get("prompt_fragments") or [])
-            request.routing["room_knowledge_context"] = {"it": _it_context}
-            _apr_timing_log(
-                "it_room_context_ready", None,
-                provider_handoff=True,
-                guidance_items=len(_it_context["response_guidance"]),
-                context_keys=len(_it_context),
+    if not external_web_search:
+        try:
+            from blocks.C_IT_ROOM import (
+                build_machine_contribution as _build_it_room_contribution,
+                apply_active_site_ui_context_to_machine_request as _apply_site_ui_context_anchor,
             )
-    except Exception as _room_context_error:
-        # Navigation help must never prevent the normal answer path from running.
-        _apr_timing_log("room_knowledge_context_unavailable", None, error=type(_room_context_error).__name__)
+            _apply_site_ui_context_anchor(request)
+            _it_contribution = _build_it_room_contribution(request)
+            _it_context = _it_contribution.get("knowledge_context") if isinstance(_it_contribution, dict) else None
+            if isinstance(_it_context, dict) and _it_context.get("site_help_requested"):
+                request.routing["site_help_requested"] = True
+                _it_context["response_guidance"] = list(_it_contribution.get("prompt_fragments") or [])
+                request.routing["room_knowledge_context"] = {"it": _it_context}
+                _apr_timing_log(
+                    "it_room_context_ready", None,
+                    provider_handoff=True,
+                    guidance_items=len(_it_context["response_guidance"]),
+                    context_keys=len(_it_context),
+                )
+        except Exception as _room_context_error:
+            _apr_timing_log("room_knowledge_context_unavailable", None, error=type(_room_context_error).__name__)
     if isinstance(world_navigation_plan, dict):
         try:
             from blocks.C_WORLD_ROOM import build_machine_contribution as _build_world_room_contribution
