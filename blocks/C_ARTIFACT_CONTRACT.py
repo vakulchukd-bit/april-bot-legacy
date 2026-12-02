@@ -2609,14 +2609,20 @@ def _filter_video_only_scene_blocks(
 def _filter_requested_scene_blocks(
     blocks: Any,
     requested_outputs: Any,
+    *,
+    adaptive_visual_policy: bool = False,
+    allow_reference_gallery: bool = False,
 ) -> list[dict[str, Any]]:
-    """Fail closed: expose only renderer kinds authorized by Interpretation.
+    """Keep explicit outputs plus narrowly authorized visual exceptions.
 
-    Text/domain-room messages remain available. A specialized renderer is kept
-    only when its matching output was selected for this authenticated turn.
-    Image and gallery are one visual family because both use GalleryBlock.
+    Adaptive selection is limited to marked diagram/graph/table/formula blocks.
+    Raster generation remains explicit-only. The sole image exception is a
+    sanitized, source-verified screenshot gallery emitted by C_IT_ROOM under
+    its own explicit authorization flag.
     """
     requested = _render_requested_outputs(requested_outputs)
+    adaptive_kinds = {"diagram", "graph", "table", "formula"}
+    adaptive_enabled = adaptive_visual_policy is True
     renderer_kinds = {
         "graphblock": "graph",
         "tableblock": "table",
@@ -2683,8 +2689,38 @@ def _filter_requested_scene_blocks(
         if kind in {"image", "gallery"}:
             if visual_family_requested:
                 allowed.append(block)
+                continue
+            payload = _render_payload(block)
+            images = payload.get("images") if isinstance(payload, dict) else None
+            verified_reference_gallery = bool(
+                allow_reference_gallery is True
+                and kind in {"image", "gallery"}
+                and renderer.replace(" ", "") == "galleryblock"
+                and str(block.get("source_room") or "") == "C_IT_ROOM"
+                and isinstance(payload, dict)
+                and payload.get("kind") == "april_ui_reference_gallery"
+                and payload.get("source_kind") == "sanitized_april_ui_reference"
+                and isinstance(images, list) and bool(images)
+                and all(
+                    isinstance(image, dict)
+                    and image.get("source_kind") == "sanitized_april_ui_reference"
+                    and str(image.get("src") or image.get("url") or "").startswith("data:image/png;base64,")
+                    for image in images
+                )
+                and _scene_payload_has_content("gallery", payload, block)
+            )
+            if verified_reference_gallery:
+                allowed.append(block)
             continue
         if kind in requested:
+            allowed.append(block)
+            continue
+        payload = _render_payload(block)
+        adaptive_marked = block.get("adaptive_visual") is True or (
+            isinstance(payload, dict) and payload.get("adaptive_visual") is True
+        )
+        if (adaptive_enabled and adaptive_marked and kind in adaptive_kinds
+                and _scene_payload_has_content(kind, payload, block)):
             allowed.append(block)
     return allowed
 
@@ -4088,6 +4124,8 @@ def prepare_render_blocks_for_room_dispatch(
     requested_outputs: Any = None,
     graph_policy: Any = None,
     current_request: str = "",
+    adaptive_visual_policy: bool = False,
+    allow_reference_gallery: bool = False,
 ) -> List[Dict[str, Any]]:
     """Bind same-turn structured content to the canonical Web renderer types.
 
@@ -4445,7 +4483,10 @@ def prepare_render_blocks_for_room_dispatch(
         seen.add(signature)
         result.append(block)
 
-    result = _filter_requested_scene_blocks(result, requested)
+    result = _filter_requested_scene_blocks(
+        result, requested, adaptive_visual_policy=adaptive_visual_policy,
+        allow_reference_gallery=allow_reference_gallery,
+    )
 
     # If the user asked for a graph but not a table, the graph owns the requested
     # visual output. Do not expose a second table merely because the model included
@@ -5295,7 +5336,7 @@ def _ensure_render_explanations(blocks: List[Dict[str, Any]], answer: str, langu
             if linked_to and linked_to in {block_id, str(block.get("id") or "")}:
                 continue
 
-        explanation = str(_render_block_field(block, payload, "explanation", "render_explanation", "what_it_shows") or "").strip()
+        explanation = str(_render_block_field(block, payload, "explanation", "render_explanation", "what_it_shows", "caption") or "").strip()
         if len(explanation) < 24 and not generated_link_description:
             description = str(_render_block_field(block, payload, "description", "summary") or "").strip()
             if len(description) >= 48:
@@ -5416,6 +5457,10 @@ def _canonical_scene_blocks(scene: MachineScene) -> List[Dict[str, Any]]:
         intent_for_request, active_task, metadata_active_task,
     )
     active_task["requested_outputs"] = list(requested_outputs_for_request)
+    adaptive_visual_policy = intent_for_request.get("adaptive_visual_policy") is True
+    allow_reference_gallery = intent_for_request.get("stored_reference_gallery_allowed") is True
+    active_task["adaptive_visual_policy"] = adaptive_visual_policy
+    active_task["stored_reference_gallery_allowed"] = allow_reference_gallery
     interpretation_input = interpretation_for_request.get("input") if isinstance(interpretation_for_request.get("input"), dict) else {}
     request_structure = interpretation_for_request.get("request_structure") if isinstance(interpretation_for_request.get("request_structure"), dict) else {}
     dialogue_structure = interpretation_for_request.get("dialogue") if isinstance(interpretation_for_request.get("dialogue"), dict) else {}
@@ -5434,6 +5479,8 @@ def _canonical_scene_blocks(scene: MachineScene) -> List[Dict[str, Any]]:
         requested_outputs_for_request,
         graph_policy=active_task.get("graph_policy"),
         current_request=current_request,
+        adaptive_visual_policy=adaptive_visual_policy,
+        allow_reference_gallery=allow_reference_gallery,
     )
     blocks = _filter_video_only_scene_blocks(blocks, requested_outputs_for_request, current_request)
     visible_types = {str(item.get("type") or "").lower() for item in blocks if isinstance(item, dict)}
@@ -5519,9 +5566,12 @@ def _canonical_scene_blocks(scene: MachineScene) -> List[Dict[str, Any]]:
     # model omitted the optional explanation field. Keep the original answer first.
     blocks = _ensure_render_explanations(
         blocks, source_answer or answer, language_hint,
-        allow_explanations=_explicit_visual_explanation_request(current_request),
+        allow_explanations=True,
     )
-    blocks = _filter_requested_scene_blocks(blocks, requested_outputs_for_request)
+    blocks = _filter_requested_scene_blocks(
+        blocks, requested_outputs_for_request, adaptive_visual_policy=adaptive_visual_policy,
+        allow_reference_gallery=allow_reference_gallery,
+    )
     blocks = _filter_video_only_scene_blocks(blocks, requested_outputs_for_request, current_request)
 
     order = [str(x).strip() for x in _scene_list(blueprint.get("order")) if str(x).strip()]
@@ -5776,7 +5826,17 @@ def build_scene_contract(scene: MachineScene) -> SceneContract:
         intent_for_gate, active_task_for_gate, metadata_active_outputs,
     )
     contract.active_task["requested_outputs"] = list(gate_outputs)
-    canonical_blocks = _filter_requested_scene_blocks(canonical_blocks, gate_outputs)
+    gate_adaptive_visual_policy = intent_for_gate.get("adaptive_visual_policy") is True
+    gate_reference_gallery_allowed = bool(
+        intent_for_gate.get("stored_reference_gallery_allowed") is True
+        or active_task_for_gate.get("stored_reference_gallery_allowed") is True
+    )
+    contract.active_task["adaptive_visual_policy"] = gate_adaptive_visual_policy
+    contract.active_task["stored_reference_gallery_allowed"] = gate_reference_gallery_allowed
+    canonical_blocks = _filter_requested_scene_blocks(
+        canonical_blocks, gate_outputs, adaptive_visual_policy=gate_adaptive_visual_policy,
+        allow_reference_gallery=gate_reference_gallery_allowed,
+    )
     for block in canonical_blocks:
         if isinstance(block, dict):
             block["user_id"] = contract.user_id
