@@ -33,6 +33,8 @@ from blocks.Premium_C_ARTIFACT_CONTRACT import (
     WEB_RENDERER_REGISTRY,
     get_web_renderer_registration,
     _mermaid_payload,
+    _is_valid_link_url,
+    _link_url_identity,
 )
 
 
@@ -60,7 +62,7 @@ def _scaled_prompt_tokens(base_tokens: int) -> int:
     return max(1, int(round(int(base_tokens) * PREMIUM_PROMPT_SCALE)))
 
 TRANSLATION_ROUTE_VERSION = "botru_embedded_language_negotiation_v3_english_working_bridge"
-PROVIDER_ROUTER_VERSION = "premium_provider_router_v16_premium_request_audit_adaptive_scene"
+PROVIDER_ROUTER_VERSION = "premium_provider_router_v17_verified_web_search_links"
 
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
@@ -79,6 +81,12 @@ NATURAL CONVERSATION AND USER INTENT:
 - For interface help, name the exact visible control/icon and its on-screen label, describe each tap in order, and distinguish actions confirmed in the April code/UI map from device/browser options that may vary. If the control is not present, say so instead of inventing it.
 - SITE NAVIGATION FOLLOW-UP: treat short continuations such as “как именно”, “где подключить”, “на какой странице”, “куда пройти”, “что нажать” and “ищи по своему интерфейсу” as part of the same active navigation task when the selected recent dialogue concerns a site feature, video or wallet. Retain the original target and use April’s own IT Room map when the user points to April’s interface; do not ask which external service they mean unless the selected context actually identifies one. If the verified map is not present, say that the internal UI evidence was not supplied and do not invent controls.
 - Answer each independent request in the order asked; keep dependent clauses together. Resolve every turn in this order: (1) compare the current request with the immediately preceding April answer; (2) if it does not fit, compare it with the previous nine April answers in RECENT_DIALOGUE_EXCHANGE_WINDOW; (3) for a named subject not found in that window, search the authenticated user's retained Premium history by subject, topic and branch; (4) create a new topic only after those searches find no relevant branch. A short/elliptical reply with no newly named subject continues from the latest answer or the best-matching answer in the recent branch; do not require the user to repeat the topic. Preserve the actual latest answer separately from an older matched branch anchor.
+EXTERNAL WEB RESEARCH AND SOURCE LINKS:
+- When the user asks to search the Internet, inspect an external website, verify a public site, find a current fact, or provide a source link, use the Responses API web_search tool when it is available in this request. Do not answer a live lookup from memory alone.
+- Treat April's own interface/navigation as a separate domain: use the verified IT Room site map for April UI questions, not external web search.
+- Base factual claims about searched websites on the retrieved results. Use exact source URLs returned by web_search citations/sources; never invent or repair a domain, path, query string, or download URL.
+- If no verified search source is returned, state that the lookup could not be verified. Do not manufacture a LinkCard or clickable URL.
+
 APRIL SITE NAVIGATION CONTEXT:
 When ROOM_KNOWLEDGE_CONTEXT contains site_navigation_map, answer interface-help questions from that map. If ROOM_KNOWLEDGE_CONTEXT.it.response_guidance is present, follow it as the IT Room's task-specific response protocol; use the attached site_ui_help_playbook, site_ui_screen_registry, site_ui_search and site_ui_screenshot_evidence to identify the exact control and explain it in natural conversational language. Give a clickable Markdown link with the exact relative route, then visible card/button labels and clear ordered steps; if lost, offer the main chat link [April](/). Add a DiagramRenderer block only when the user explicitly asks for a diagram/visual route map or when the route relationships genuinely clarify the next action. A diagram must add navigation structure (for example, route-to-route transitions), not copy the prose steps or repeat the answer's headings. When a diagram does not add new information, return the text and links only. Use only map routes; do not invent the site origin or URL anchors. If a card has no verified direct URL, link its parent page and tell the user which card to click. Never claim to have clicked, changed a setting, purchased Premium, or deleted data for the user. Do not promise empty/unimplemented functions or route ordinary users to admin.
 
@@ -6479,7 +6487,261 @@ def _provider_current_request(request: Any) -> str:
         candidate = _text(value)
         if candidate:
             return candidate[:4000]
-    return ""
+
+def _request_needs_web_search(request: Any) -> bool:
+    """Whether this Premium turn explicitly needs a live public-web lookup."""
+    try:
+        from blocks.C_IT_ROOM import _site_navigation_map_requested
+        if _site_navigation_map_requested(request):
+            return False
+    except Exception:
+        # Failure to load the optional UI classifier must not disable external search.
+        pass
+
+    current = _provider_current_request(request)
+    source = current.lower().replace("ё", "е").strip()
+    if not source:
+        return False
+
+    # Guard April's own product/help domain even when the richer IT Room
+    # classifier has insufficient navigation metadata on an elliptical turn.
+    has_explicit_url = bool(re.search(r"https?://[^\s<>()]+|\bwww\.[a-z0-9.-]+\.[a-z]{2,}\b", source, re.I))
+    april_reference = bool(re.search(r"\bapril\b|април\w*", source, re.I))
+    april_ui_subject = bool(re.search(
+        r"истори\w*|кабинет|профил\w*|кнопк\w*|экран\w*|меню|диалог\w*|чат\w*|"
+        r"настро\w*|вложен\w*|подписк\w*|тариф\w*|кошел\w*|памят\w*|wallet|history|"
+        r"profile|dashboard|button|screen|settings|conversation|chat|subscription|tariff",
+        source, re.I,
+    ))
+    april_ui_action = bool(re.search(
+        r"где|куда|как\s+(?:открыть|найти|перейти|нажать|включить|подключить)|"
+        r"покажи|покажите|объясни|объясните|найди|найти|открой|открыть|where|how\s+to|"
+        r"show|open|find|navigate|click", source, re.I,
+    ))
+    if april_reference and april_ui_subject and april_ui_action and not has_explicit_url:
+        return False
+
+    if isinstance(request, dict):
+        intent = request.get("intent") if isinstance(request.get("intent"), dict) else {}
+    else:
+        intent = getattr(request, "intent", {})
+        intent = intent if isinstance(intent, dict) else {}
+    interpretation = intent.get("interpretation") if isinstance(intent.get("interpretation"), dict) else intent
+    semantic = interpretation.get("semantic_interpretation") if isinstance(interpretation.get("semantic_interpretation"), dict) else {}
+    requested_outputs = getattr(request, "requested_outputs", [])
+    if not isinstance(requested_outputs, (list, tuple)):
+        requested_outputs = []
+    if any(str(value or "").strip().lower() in {"link", "links", "url", "source", "sources"} for value in requested_outputs):
+        return True
+    for container in (intent, interpretation, semantic):
+        if any(container.get(key) is True for key in (
+            "requires_web_search", "web_search_required", "requires_external_research", "search_web"
+        )):
+            return True
+
+    has_url = bool(re.search(r"https?://[^\s<>()]+|\b(?:www\.)[a-z0-9.-]+\.[a-z]{2,}\b", source, re.I))
+    explicit_lookup = bool(re.search(
+        r"(?:\b(?:найди|найти|поищи|ищи|поиск|проверь|проверить|посмотри|посмотреть|"
+        r"открой|открыть|сверь|сравни|узнай|исследуй|find|search|look\s*up|browse|check|verify|"
+        r"research|open)\b)"
+        r"|(?:\b(?:website|homepage|official\s+page|source\s+link|web\s+address|URL\s+for)\b|"
+        r"(?:дай|пришли|скинь|отправь|покажи).{0,40}(?:ссылк\w*|url|линк))"
+        r"|(?:в\s+интернет\w*|на\s+(?:официальн\w*\s+)?сайт\w*|по\s+ссылк\w*|"
+        r"официальн\w*\s+сайт|из\s+интернет\w*|веб[- ]?поиск|web\s+search|"
+        r"on\s+the\s+(?:official\s+)?website|on\s+this\s+site|from\s+the\s+internet)"
+        r"|(?:\b(?:актуальн\w*|сейчас|сегодня|последн\w*|текущ\w*|latest|current|today|recent)\b.*\b(?:сайт|интернет|данн|информац|график|расписан|цена|курс|статус|website|site|web|schedule|price|status)\w*)",
+        source, re.I | re.S,
+    ))
+    short_link_followup = bool(re.fullmatch(
+        r"[\s.!?]*(?:дай|пришли|скинь|отправь|покажи|найди|давай)\s+(?:мне\s+)?(?:ссылк\w*|url|линк)\s*[.!?]*|"
+        r"[\s.!?]*(?:give|send|share|show|find)\s+(?:me\s+)?(?:the\s+)?(?:link|url)\s*[.!?]*",
+        source, re.I,
+    ))
+    return bool(has_url or explicit_lookup or short_link_followup)
+
+
+def _response_value(value: Any, key: str, default: Any = None) -> Any:
+    if isinstance(value, dict):
+        return value.get(key, default)
+    return getattr(value, key, default)
+
+
+def _collect_web_search_sources(response: Any) -> list[dict[str, str]]:
+    """Collect URLs actually returned by Responses web_search and URL citations."""
+    output = _response_value(response, "output", [])
+    if not isinstance(output, (list, tuple)):
+        return []
+    collected: list[dict[str, str]] = []
+    seen: set[str] = set()
+
+    def add(item: Any) -> None:
+        raw_url = _response_value(item, "url") or _response_value(item, "uri") or _response_value(item, "href")
+        url = str(raw_url or "").strip().rstrip(".,;:!?)]}")
+        identity = _link_url_identity(url)
+        if not identity or identity in seen:
+            return
+        title = str(_response_value(item, "title") or _response_value(item, "name") or "").strip()
+        collected.append({"url": url, "title": title[:240]})
+        seen.add(identity)
+
+    for output_item in output:
+        item_type = str(_response_value(output_item, "type", "") or "").lower()
+        if item_type == "web_search_call":
+            action = _response_value(output_item, "action", {})
+            sources = _response_value(action, "sources", [])
+            if isinstance(sources, (list, tuple)):
+                for source_item in sources:
+                    add(source_item)
+        content = _response_value(output_item, "content", [])
+        if isinstance(content, (list, tuple)):
+            for content_item in content:
+                annotations = _response_value(content_item, "annotations", [])
+                if not isinstance(annotations, (list, tuple)):
+                    continue
+                for annotation in annotations:
+                    annotation_type = str(_response_value(annotation, "type", "") or "").lower()
+                    if annotation_type in {"url_citation", "web_search_result"} or _response_value(annotation, "url"):
+                        add(annotation)
+    return collected[:12]
+
+
+def _merge_web_search_sources(*groups: Any) -> list[dict[str, str]]:
+    merged: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for group in groups:
+        if not isinstance(group, (list, tuple)):
+            continue
+        for item in group:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "").strip()
+            identity = _link_url_identity(url)
+            if identity and identity not in seen:
+                merged.append({"url": url, "title": str(item.get("title") or "")[:240]})
+                seen.add(identity)
+    return merged[:12]
+
+
+def _sanitize_web_answer_text(value: Any, allowed_identities: set[str]) -> Any:
+    if not isinstance(value, str) or not value:
+        return value
+
+    def keep_or_label(match: re.Match[str]) -> str:
+        label = match.group(1).strip()
+        url = match.group(2).rstrip(".,;:!?")
+        return match.group(0) if _link_url_identity(url) in allowed_identities else label
+
+    value = re.sub(r"\[([^\]]{1,500})\]\((https?://[^\s)]+)\)", keep_or_label, value, flags=re.I)
+
+    def keep_or_remove(match: re.Match[str]) -> str:
+        url = match.group(0).rstrip(".,;:!?")
+        return match.group(0) if _link_url_identity(url) in allowed_identities else ""
+
+    return re.sub(r"https?://[^\s<>()\[\]{}\"']+", keep_or_remove, value, flags=re.I)
+
+
+def _sanitize_search_result_response(
+    decoded: dict[str, Any], sources: list[dict[str, str]], current_request: str, display_language: str = "ru"
+) -> dict[str, Any]:
+    """Keep model links only when backed by a web citation or the user's own URL."""
+    if not isinstance(decoded, dict):
+        return decoded
+    allowed_identities = {
+        _link_url_identity(item.get("url")) for item in sources if isinstance(item, dict)
+    }
+    allowed_identities.discard("")
+    user_urls = re.findall(r"https?://[^\s<>()\[\]{}\"']+", str(current_request or ""), re.I)
+    allowed_identities.update(_link_url_identity(url) for url in user_urls if _link_url_identity(url))
+
+    text_fields = {
+        "answer", "text", "content", "response", "explanation", "display_text",
+        "summary", "description", "markdown", "caption", "alt", "label",
+    }
+    block_lists = {"render_blocks", "blocks", "artifacts"}
+
+    def clean_node(node: Any, parent_key: str = "") -> Any:
+        if isinstance(node, dict):
+            node_type = str(node.get("type") or node.get("artifact_type") or "").strip().lower()
+            if node_type == "link":
+                return None
+            cleaned: dict[str, Any] = {}
+            for key, value in node.items():
+                key_low = str(key).lower()
+                if key_low in {"link", "links"}:
+                    continue
+                if key_low in text_fields and isinstance(value, str):
+                    # Serialized SceneContracts inside public text fields are
+                    # decoded, scrubbed and re-serialized before the contract
+                    # expander can promote their unverified LinkCards.
+                    serialized = _decode_serialized_container(value)
+                    if isinstance(serialized, dict) and _looks_like_scene_contract_payload(serialized):
+                        safe_serialized = clean_node(serialized, key_low)
+                        cleaned[key] = json.dumps(safe_serialized, ensure_ascii=False, separators=(",", ":"))
+                    else:
+                        cleaned[key] = _sanitize_web_answer_text(value, allowed_identities)
+                    continue
+                if key_low in block_lists and isinstance(value, list):
+                    safe_items = []
+                    for entry in value:
+                        if isinstance(entry, dict) and str(entry.get("type") or entry.get("artifact_type") or "").lower() == "link":
+                            continue
+                        safe_entry = clean_node(entry, key_low)
+                        if safe_entry is not None:
+                            safe_items.append(safe_entry)
+                    cleaned[key] = safe_items
+                    continue
+                safe_value = clean_node(value, key_low)
+                if safe_value is not None:
+                    cleaned[key] = safe_value
+            return cleaned
+        if isinstance(node, list):
+            cleaned_list = []
+            for entry in node:
+                if isinstance(entry, dict) and str(entry.get("type") or entry.get("artifact_type") or "").lower() == "link":
+                    continue
+                safe_entry = clean_node(entry, parent_key)
+                if safe_entry is not None:
+                    cleaned_list.append(safe_entry)
+            return cleaned_list
+        if isinstance(node, str) and parent_key in text_fields:
+            serialized = _decode_serialized_container(node)
+            if isinstance(serialized, dict) and _looks_like_scene_contract_payload(serialized):
+                safe_serialized = clean_node(serialized, parent_key)
+                return json.dumps(safe_serialized, ensure_ascii=False, separators=(",", ":"))
+            return _sanitize_web_answer_text(node, allowed_identities)
+        return node
+
+    decoded = clean_node(decoded)
+    if not isinstance(decoded, dict):
+        return {}
+
+    verified_sources: list[dict[str, str]] = []
+    verified_seen: set[str] = set()
+    for item in sources:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip().rstrip(".,;:!?")
+        identity = _link_url_identity(url)
+        if not identity or identity in verified_seen:
+            continue
+        verified_seen.add(identity)
+        verified_sources.append({"url": url, "href": url, "title": str(item.get("title") or "").strip()[:240]})
+    if verified_sources:
+        language = str(display_language or "ru").lower()
+        title = "Достоверные источники" if language.startswith("ru") else ("Перевірені джерела" if language.startswith("uk") else "Verified sources")
+        blocks = decoded.get("render_blocks") if isinstance(decoded.get("render_blocks"), list) else []
+        blocks.append({
+            "type": "link", "artifact_type": "link", "renderer": "LinkCard", "viewer": "LinkCard",
+            "title": title, "source_room": "C_LINK_ROOM",
+            "verified_source_urls": [item["url"] for item in verified_sources],
+            "payload": {
+                "url": verified_sources[0]["url"], "links": verified_sources,
+                "title": title, "source": "openai_responses_web_search_verified_sources",
+                "verified_source_urls": [item["url"] for item in verified_sources],
+            },
+        })
+        decoded["render_blocks"] = blocks
+    return decoded
 
 
 def _request_requires_comprehensive_answer(current_request: str, request: Any = None) -> bool:
@@ -6881,6 +7143,12 @@ def _provider_render_block_is_concrete(block: dict[str, Any]) -> bool:
     payload = block.get("payload") if isinstance(block.get("payload"), dict) else {}
     if not payload:
         payload = block.get("data") if isinstance(block.get("data"), dict) else {}
+    if block_type == "link":
+        links = payload.get("links") if isinstance(payload.get("links"), list) else []
+        return bool(
+            _is_valid_link_url(payload.get("url") or payload.get("href"))
+            or any(_is_valid_link_url(item if isinstance(item, str) else (item.get("url") or item.get("href") if isinstance(item, dict) else "")) for item in links)
+        )
     if block_type == "table":
         columns = payload.get("columns") or payload.get("headers")
         rows = payload.get("rows") or payload.get("data")
@@ -7760,8 +8028,9 @@ async def generate_text(
         request = MachineRequest(**allowed)
 
     key = _request_key(request)
+    web_search_required = _request_needs_web_search(request)
     cached = _cache.get(key)
-    if cached and time.time() - cached[0] < 90:
+    if cached and time.time() - cached[0] < 90 and not web_search_required:
         _log_json("CACHE_HIT", {"model": MODEL, "request_fingerprint": key[:16], "provider_calls": 0, "cached_age_ms": round((time.time() - cached[0]) * 1000, 1)})
         return cached[1]
 
@@ -7833,6 +8102,19 @@ async def generate_text(
             duplicate_field_groups=input_diagnostics.get("duplicate_field_groups_count", 0),
             exact_duplicate_chars_estimate=input_diagnostics.get("exact_duplicate_chars_estimate", 0),
             selected_context_pairs=len((request.memory or {}).get("selected_pairs") or []) if isinstance(request.memory, dict) else 0)
+        web_search_kwargs = (
+            {
+                "tools": [{"type": "web_search", "external_web_access": True, "search_context_size": "medium"}],
+                "tool_choice": "required",
+                "include": ["web_search_call.action.sources"],
+            }
+            if web_search_required else {}
+        )
+        if web_search_required:
+            _log_json("WEB_SEARCH", {
+                "status": "required", "request_fingerprint": key[:16],
+                "tool": "web_search", "tool_choice": "required",
+            })
         _log_json("REQUEST", {
             "status": "sending",
             "provider_router_version": PROVIDER_ROUTER_VERSION,
@@ -7850,7 +8132,15 @@ async def generate_text(
                 model=MODEL,
                 input=base_input,
                 max_output_tokens=PREMIUM_OUTPUT_TOKEN_LIMIT,
+                **web_search_kwargs,
             )
+            web_search_sources = _collect_web_search_sources(response)
+            if web_search_required:
+                _log_json("WEB_SEARCH_RESULT", {
+                    "request_fingerprint": key[:16],
+                    "source_count": len(web_search_sources),
+                    "status": "sources_returned" if web_search_sources else "no_verified_sources",
+                })
             provider_retries = 0
             prior_usage_data: dict[str, int] = {}
             first_status = _text(getattr(response, "status", "")).lower()
@@ -7942,6 +8232,10 @@ async def generate_text(
                     model=MODEL,
                     input=retry_input,
                     max_output_tokens=retry_output_cap,
+                    **web_search_kwargs,
+                )
+                web_search_sources = _merge_web_search_sources(
+                    web_search_sources, _collect_web_search_sources(response)
                 )
                 provider_retries = 1
                 _apr_timing_log("openai_recovery_roundtrip", retry_started,
@@ -8020,6 +8314,21 @@ async def generate_text(
             else:
                 try:
                     decoded = _json_load(raw)
+                    if web_search_required:
+                        display_language_for_sources = _text(
+                            (request.constraints or {}).get("display_language")
+                            or (request.constraints or {}).get("provider_output_language")
+                            or "ru"
+                        )
+                        decoded = _sanitize_search_result_response(
+                            decoded, web_search_sources, _provider_current_request(request),
+                            display_language=display_language_for_sources,
+                        )
+                        _log_json("WEB_SEARCH_LINKS", {
+                            "request_fingerprint": key[:16],
+                            "verified_source_count": len(web_search_sources),
+                            "link_card_added": bool(web_search_sources),
+                        })
                     # C_IT_ROOM owns verified April site routes only. Its non-UI
                     # cleanup path also removes diagram/SVG blocks, so do not run it
                     # for ordinary knowledge answers or semantic/adaptive visuals.
