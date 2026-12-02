@@ -7011,6 +7011,21 @@ def _canonical_scene_blocks(scene: MachineScene) -> List[Dict[str, Any]]:
         requested_outputs_for_request = metadata_active_task.get("requested_outputs")
     if not isinstance(requested_outputs_for_request, (list, tuple, set)) or not requested_outputs_for_request:
         requested_outputs_for_request = intent_for_request.get("requested_outputs")
+
+    # Apply the verified web-delivery renderer allow-list BEFORE this function's
+    # first normalizer/filter pass. Otherwise an older Interpretation snapshot
+    # containing only [text] would discard the LinkCard/diagram before the later
+    # build_scene_contract gate ever sees the provider's confirmed web metadata.
+    web_delivery_for_request = metadata_for_request.get("web_search_delivery") if isinstance(metadata_for_request.get("web_search_delivery"), dict) else {}
+    if web_delivery_for_request.get("required"):
+        expanded_web_outputs = list(requested_outputs_for_request) if isinstance(requested_outputs_for_request, (list, tuple, set)) else []
+        for web_output in ("text", "link", *[value for value in (web_delivery_for_request.get("renderer_outputs") or []) if value in {"diagram", "table", "graph"}]):
+            if web_output not in expanded_web_outputs:
+                expanded_web_outputs.append(web_output)
+        requested_outputs_for_request = expanded_web_outputs
+        active_task["requested_outputs"] = list(expanded_web_outputs)
+        active_task["web_search_delivery"] = deepcopy(web_delivery_for_request)
+
     interpretation_input = interpretation_for_request.get("input") if isinstance(interpretation_for_request.get("input"), dict) else {}
     request_structure = interpretation_for_request.get("request_structure") if isinstance(interpretation_for_request.get("request_structure"), dict) else {}
     dialogue_structure = interpretation_for_request.get("dialogue") if isinstance(interpretation_for_request.get("dialogue"), dict) else {}
@@ -7381,6 +7396,19 @@ def build_scene_contract(scene: MachineScene) -> SceneContract:
         gate_outputs = metadata_active_outputs.get("requested_outputs")
     if not isinstance(gate_outputs, (list, tuple, set)) or not gate_outputs:
         gate_outputs = intent_for_gate.get("requested_outputs")
+
+    # Provider-confirmed web research is a first-class SceneContract delivery.
+    # Allow the verified LinkCard and only the structured visual renderer chosen
+    # by the Premium web policy, even if an earlier Interpretation snapshot was
+    # captured before C_WEB_ROOM activated the request.
+    web_delivery = metadata_for_gate.get("web_search_delivery") if isinstance(metadata_for_gate.get("web_search_delivery"), dict) else {}
+    if web_delivery.get("required"):
+        expanded_outputs = list(gate_outputs) if isinstance(gate_outputs, (list, tuple, set)) else []
+        for web_output in ("text", "link", *[value for value in (web_delivery.get("renderer_outputs") or []) if value in {"diagram", "table", "graph"}]):
+            if web_output not in expanded_outputs:
+                expanded_outputs.append(web_output)
+        gate_outputs = expanded_outputs
+        contract.active_task["web_search_delivery"] = deepcopy(web_delivery)
     if isinstance(gate_outputs, (list, tuple, set)) and gate_outputs:
         contract.active_task["requested_outputs"] = list(gate_outputs)
     canonical_blocks = _filter_requested_scene_blocks(canonical_blocks, gate_outputs)
@@ -7466,6 +7494,7 @@ def build_scene_contract(scene: MachineScene) -> SceneContract:
         "single_response": True,
         "single_signal": True,
         "answer_render_policy": ANSWER_RENDER_POLICY,
+        "web_search_delivery": deepcopy(web_delivery) if web_delivery.get("required") else {},
         "machine_only": bool(contract.metadata.get("machine_only", False) or _scene_is_internal_only(scene)),
         "human_visible": bool(contract.metadata.get("human_visible", not contract.metadata.get("machine_only", False))),
     })
