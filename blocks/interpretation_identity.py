@@ -5502,6 +5502,7 @@ def build_interpretation(
             "history_request": history_request,
             "history_count": history_count if history_request else 0,
             "semantic_intent": _text(request_semantics.get("primary_intent") or "NEW_INFORMATION"),
+            "adaptive_visual_policy": True,
             "search_direction": _text(request_semantics.get("direction") or "ANSWER_NEW_REQUEST"),
             "semantic_reason": _text(request_semantics.get("reason")),
         },
