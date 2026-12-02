@@ -6,6 +6,7 @@ import uuid
 import time
 import hashlib
 import re
+from urllib.parse import urlsplit
 
 # =====================================================
 # ARTIFACT METADATA
@@ -3961,8 +3962,34 @@ def _unwrap_render_payload_envelopes(payload: Dict[str, Any]) -> Dict[str, Any]:
             break
     return merged
 
+def _is_valid_link_url(value: Any) -> bool:
+    candidate = str(value or "").strip()
+    if not candidate or any(ch.isspace() for ch in candidate):
+        return False
+    try:
+        parsed = urlsplit(candidate)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        if not parsed.hostname or ("." not in parsed.hostname and ":" not in parsed.hostname):
+            return False
+        _ = parsed.port
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
 def _has_render_payload(block_type: str, payload: Dict[str, Any], block: Dict[str, Any] | None = None) -> bool:
     p = payload if isinstance(payload, dict) else {}
+    if block_type == "link":
+        candidates = [p.get("url"), p.get("href")]
+        links = p.get("links") if isinstance(p.get("links"), list) else []
+        candidates.extend(
+            item if isinstance(item, str) else (item.get("url") or item.get("href") if isinstance(item, dict) else "")
+            for item in links
+        )
+        return any(_is_valid_link_url(item) for item in candidates)
     if block_type == "video":
         # A video is user-visible only after the MP4 has a durable, owner-bound
         # artifact reference. Match Premium's integrity rule so Free cannot
