@@ -10,6 +10,7 @@ import uuid
 import time
 import hashlib
 import re
+from urllib.parse import urlsplit
 
 # =====================================================
 # ARTIFACT METADATA
@@ -4153,6 +4154,65 @@ def _section_outline_diagram(outline: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def _is_valid_link_url(value: Any) -> bool:
+    """Accept only syntactically valid public HTTP(S) URLs for LinkCard."""
+    candidate = str(value or "").strip().rstrip(".,;:!?)\\]")
+    if not candidate or any(character.isspace() for character in candidate):
+        return False
+    try:
+        parsed = urlsplit(candidate)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        host = (parsed.hostname or "").strip().lower()
+        if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+            return False
+        # Accessing .port validates malformed/out-of-range port values.
+        _ = parsed.port
+        # Accept IPv4/IPv6 addresses; otherwise require a plausible DNS hostname.
+        try:
+            import ipaddress
+            address = ipaddress.ip_address(host)
+            if not address.is_global:
+                return False
+        except ValueError:
+            try:
+                ascii_host = host.encode("idna").decode("ascii")
+            except UnicodeError:
+                return False
+            labels = ascii_host.split(".")
+            if len(labels) < 2 or any(
+                not label or len(label) > 63
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+                for label in labels
+            ):
+                return False
+            if len(labels[-1]) < 2:
+                return False
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+def _link_url_identity(value: Any) -> str:
+    """Normalize URL identity for matching provider citations without altering display URLs."""
+    candidate = str(value or "").strip().rstrip(".,;:!?)\\]")
+    if not _is_valid_link_url(candidate):
+        return ""
+    try:
+        parsed = urlsplit(candidate)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower()
+        port = parsed.port
+        if port and not ((scheme == "https" and port == 443) or (scheme == "http" and port == 80)):
+            host = f"{host}:{port}"
+        path = parsed.path or "/"
+        return f"{scheme}://{host}{path}?{parsed.query}".rstrip("?")
+    except (TypeError, ValueError):
+        return ""
+
+
 def _payload_for_render_block(block: Dict[str, Any], block_type: str) -> Dict[str, Any]:
     """Merge structured payload sources with the explicit block payload winning.
 
@@ -4251,19 +4311,40 @@ def _payload_for_render_block(block: Dict[str, Any], block_type: str) -> Dict[st
             merged["code"] = source_code
     if block_type == "link":
         link_markdown = str(merged.get("markdown") or block.get("markdown") or "")
+        existing = merged.get("links") if isinstance(merged.get("links"), list) else []
         if link_markdown:
             found_links = [
                 {"title": label.strip(), "url": url.rstrip(".,;:!?"), "href": url.rstrip(".,;:!?" )}
                 for label, url in re.findall(r"\[([^\]]{1,300})\]\((https?://[^\s)]+)\)", link_markdown, re.IGNORECASE)
+                if _is_valid_link_url(url)
             ]
-            if found_links:
-                existing = merged.get("links") if isinstance(merged.get("links"), list) else []
-                merged["links"] = [*existing, *found_links]
-        if isinstance(merged.get("links"), list):
-            merged["links"] = [
-                ({"url": item, "href": item} if isinstance(item, str) and item.strip().lower().startswith(("http://", "https://")) else item)
-                for item in merged["links"]
-            ]
+            existing = [*existing, *found_links]
+        cleaned_links: List[Dict[str, Any]] = []
+        seen_link_urls: set[str] = set()
+        for link_item in existing:
+            if isinstance(link_item, str):
+                link_item = {"url": link_item, "href": link_item}
+            if not isinstance(link_item, dict):
+                continue
+            link_url = str(link_item.get("url") or link_item.get("href") or "").strip().rstrip(".,;:!?")
+            identity = _link_url_identity(link_url)
+            if not identity or identity in seen_link_urls:
+                continue
+            normalized_item = dict(link_item)
+            normalized_item["url"] = link_url
+            normalized_item.setdefault("href", link_url)
+            cleaned_links.append(normalized_item)
+            seen_link_urls.add(identity)
+        direct_url = str(merged.get("url") or merged.get("href") or "").strip().rstrip(".,;:!?")
+        if _is_valid_link_url(direct_url):
+            merged["url"] = direct_url
+            merged.setdefault("href", direct_url)
+            if not cleaned_links:
+                cleaned_links.append({"url": direct_url, "href": direct_url})
+        else:
+            merged.pop("url", None)
+            merged.pop("href", None)
+        merged["links"] = cleaned_links
     if block_type == "diagram" and not (merged.get("svg") or merged.get("svg_payload") or merged.get("drawing") or merged.get("nodes")):
         # Mermaid source is frequently carried as a plain string on the block
         # envelope, not inside `payload`. Read it before generic aliases are merged
@@ -4680,12 +4761,11 @@ def _has_render_payload(block_type: str, payload: Dict[str, Any], block: Dict[st
     if block_type == "link":
         links = p.get("links")
         has_link_item = isinstance(links, list) and any(
-            (isinstance(item, str) and item.strip().lower().startswith(("http://", "https://")))
-            or (isinstance(item, dict) and str(item.get("url") or item.get("href") or "").strip().lower().startswith(("http://", "https://")))
+            _is_valid_link_url(item if isinstance(item, str) else (item.get("url") or item.get("href") if isinstance(item, dict) else ""))
             for item in links
         )
         markdown_urls = re.findall(r"https?://[^\s)<>]+", str(p.get("markdown") or ""), re.IGNORECASE)
-        return bool(str(p.get("url") or p.get("href") or "").strip() or has_link_item or markdown_urls)
+        return bool(_is_valid_link_url(p.get("url") or p.get("href")) or has_link_item or any(_is_valid_link_url(url) for url in markdown_urls))
     if block_type == "file":
         # A file renderer needs a real content/transfer reference, not just an
         # empty filename shell. Inline text files and encoded files are valid.
@@ -5176,7 +5256,10 @@ def prepare_render_blocks_for_room_dispatch(
         candidate = (math_match.group(1) or math_match.group(2) or "").strip()
         if candidate and candidate not in formulas_from_answer:
             formulas_from_answer.append(candidate)
-    urls_from_answer = list(dict.fromkeys(re.findall(r"https?://[^\s<>\]\[()]+", source_answer, re.IGNORECASE)))
+    urls_from_answer = list(dict.fromkeys(
+        url.rstrip(".,;:!?") for url in re.findall(r"https?://[^\s<>\]\[()]+", source_answer, re.IGNORECASE)
+        if _is_valid_link_url(url)
+    ))
     # Explicit Markdown image embeds are already concrete visual evidence from
     # this answer. Promote them to the same gallery contract when the user asked
     # for source images, even if Provider omitted the separate gallery block.
@@ -5321,27 +5404,58 @@ def prepare_render_blocks_for_room_dispatch(
                 payload = {"images": deepcopy(markdown_images), "source": "same_turn_markdown_image"}
                 block["source_room"] = block.get("source_room") or "GALLERY_ROOM"
         elif block_type == "link":
-            if not _has_render_payload("link", payload) and urls_from_answer:
-                payload = {"url": urls_from_answer[0], "links": [{"url": url} for url in urls_from_answer], "source": "same_turn_answer"}
-                block["source_room"] = block.get("source_room") or "C_LINK_ROOM"
-            elif _has_render_payload("link", payload) and urls_from_answer:
-                # Merge grounded URLs from the answer into the provider's link block.
-                # This retains provider metadata while preventing all-but-first links
-                # from being lost when the response's dedicated block is incomplete.
-                existing_links = payload.get("links") if isinstance(payload.get("links"), list) else []
-                links: List[Dict[str, Any]] = [deepcopy(item) for item in existing_links if isinstance(item, dict)]
-                seen_urls = {str(item.get("url") or item.get("href") or "").strip().rstrip(".,;:!?") for item in links}
+            # Web-search source blocks carry an allow-list derived from Responses
+            # API URL-citation annotations. Never merge an arbitrary model-written
+            # URL into that verified source set.
+            trusted_values = block.get("verified_source_urls") or payload.get("verified_source_urls")
+            trusted_identities = {
+                _link_url_identity(value) for value in (trusted_values or [])
+                if _link_url_identity(value)
+            } if isinstance(trusted_values, (list, tuple, set)) else set()
+            answer_urls = [
+                url for url in urls_from_answer
+                if not trusted_identities or _link_url_identity(url) in trusted_identities
+            ]
+            existing_links = payload.get("links") if isinstance(payload.get("links"), list) else []
+            links: List[Dict[str, Any]] = []
+            seen_urls: set[str] = set()
+            for raw_item in existing_links:
+                item = {"url": raw_item, "href": raw_item} if isinstance(raw_item, str) else raw_item
+                if not isinstance(item, dict):
+                    continue
+                url = str(item.get("url") or item.get("href") or "").strip().rstrip(".,;:!?")
+                identity = _link_url_identity(url)
+                if not identity or (trusted_identities and identity not in trusted_identities) or identity in seen_urls:
+                    continue
+                normalized_item = deepcopy(item)
+                normalized_item["url"] = url
+                normalized_item.setdefault("href", url)
+                links.append(normalized_item)
+                seen_urls.add(identity)
+            if answer_urls:
                 markdown_links = re.findall(r"\[([^\]]{1,180})\]\((https?://[^\s)]+)\)", source_answer, re.IGNORECASE)
-                grounded = [{"url": str(url).rstrip(".,;:!?"), "title": str(title).strip()} for title, url in markdown_links]
-                grounded.extend({"url": str(url).rstrip(".,;:!?")} for url in urls_from_answer)
+                grounded = [
+                    {"url": str(url).rstrip(".,;:!?"), "title": str(title).strip()}
+                    for title, url in markdown_links
+                    if _is_valid_link_url(url) and (not trusted_identities or _link_url_identity(url) in trusted_identities)
+                ]
+                grounded.extend({"url": url} for url in answer_urls)
                 for item in grounded:
                     url = str(item.get("url") or "").strip()
-                    if url and url not in seen_urls:
+                    identity = _link_url_identity(url)
+                    if identity and identity not in seen_urls:
                         links.append(item)
-                        seen_urls.add(url)
-                if links:
-                    payload["links"] = links
-                    payload.setdefault("url", str(links[0].get("url") or links[0].get("href") or ""))
+                        seen_urls.add(identity)
+            if links:
+                payload["links"] = links
+                payload["url"] = str(links[0].get("url") or links[0].get("href") or "")
+                payload.pop("verified_source_urls", None)
+                block.pop("verified_source_urls", None)
+                block["payload"] = payload
+                block["source_room"] = block.get("source_room") or "C_LINK_ROOM"
+            else:
+                # No valid destination remains; the card must not be rendered.
+                block["_invalid_link_payload"] = True
         elif block_type == "code" and not _has_render_payload("code", payload, block):
             if code_match:
                 payload = {"code": code_match.group(2), "content": code_match.group(2), "language": code_match.group(1) or "text", "filename": "generated-code.txt"}
@@ -5493,6 +5607,8 @@ def prepare_render_blocks_for_room_dispatch(
     if "formula" in requested and formulas_from_answer and "formula" not in existing_types:
         if formulas_from_answer:
             prepared.append({"type": "formula", "artifact_type": "formula", "renderer": "FormulaRenderer", "viewer": "FormulaRenderer", "payload": {"formulas": formulas_from_answer, "formula": formulas_from_answer[0], "latex": formulas_from_answer[0]}})
+
+    prepared = [item for item in prepared if not (isinstance(item, dict) and item.pop("_invalid_link_payload", False))]
 
     # Do not manufacture a diagram from the answer's headings or numbered prose.
     # If Interpretation requested a diagram, Premium_provider_router repairs a
@@ -6289,6 +6405,8 @@ def _fallback_render_explanation(block_type: str, block: Dict[str, Any], answer:
                 continue
             label = str(item.get("title") or item.get("name") or item.get("description") or "").strip()
             url = str(item.get("url") or item.get("href") or "").strip()
+            if not _is_valid_link_url(url):
+                continue
             domain_match = re.search(r"https?://([^/\s?#]+)", url, re.IGNORECASE)
             destination = domain_match.group(1) if domain_match else url
             if label and destination:
