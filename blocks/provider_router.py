@@ -8,10 +8,12 @@ from __future__ import annotations
 from typing import Any
 import asyncio
 import hashlib
+import ipaddress
 import json
 import os
 import re
 import time
+from urllib.parse import urlsplit
 
 
 # Canonical April identity helpers are kept inside existing modules; no extra file.
@@ -66,6 +68,12 @@ PROVIDER_ROUTER_VERSION = "free_provider_router_v14_single_output_authority_loss
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
 FREE_RESPONSE_QUALITY_CONTRACT = r"""
+MANDATORY PUBLIC WEB SEARCH:
+- When EXTERNAL_WEB_SEARCH.required=true, use the Responses API web_search tool before answering. Search the exact EXTERNAL_WEB_SEARCH.query, open/compare useful sources when needed, and answer the user's real question rather than merely describing how to search.
+- Public website questions are not questions about April's private interface. Never route them to the IT Room map or substitute local UI help.
+- Use only URLs returned by web_search_call sources or url_citation annotations for clickable source cards. Never invent, repair, infer, or recycle a URL from memory. If no verified source URL is returned, say that the search did not return a verifiable link.
+- Distinguish the website's verified statements from assumptions, and include source names/titles in the answer.
+
 FREE RESPONSE QUALITY AND CONTINUITY:
 ENGLISH WORKING LANGUAGE BRIDGE — SAME EXISTING PROVIDER CALL:
 - The private working language is English (en). Before semantic interpretation and render planning, form a faithful, concise English working translation of CURRENT_REQUEST and only the relevant selected dialogue context inside this same response pass. Do not call a translator or make another API request.
@@ -487,6 +495,182 @@ REFERENCE/CLOSURE GUARD: If CURRENT_REQUEST only clarifies the referent (for exa
 MAX_PROVIDER_TEXT_FILE_CHARS = 48000
 
 
+def _is_valid_http_url(value: Any) -> bool:
+    """Validate an absolute public HTTP(S) URL before exposing it as a link card."""
+    candidate = _text(value)
+    if not candidate or any(ch.isspace() for ch in candidate):
+        return False
+    try:
+        parsed = urlsplit(candidate)
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+            return False
+        if parsed.username is not None or parsed.password is not None:
+            return False
+        host = parsed.hostname or ""
+        if not host:
+            return False
+        # urlsplit can raise for malformed/out-of-range ports.
+        _ = parsed.port
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            host_ascii = host.encode("idna").decode("ascii")
+            if "." not in host_ascii:
+                return False
+            labels = host_ascii.rstrip(".").split(".")
+            if len(labels) < 2 or any(
+                not label or len(label) > 63
+                or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?", label)
+                for label in labels
+            ):
+                return False
+        return True
+    except (TypeError, ValueError, UnicodeError):
+        return False
+
+
+def _web_search_call_options(request: Any) -> dict[str, Any]:
+    """Attach the Responses API hosted web-search tool only to explicit public lookups."""
+    routing = request.routing if isinstance(getattr(request, "routing", None), dict) else {}
+    if not bool(routing.get("web_search_required")):
+        return {}
+    return {
+        "tools": [{"type": "web_search", "external_web_access": True, "search_context_size": "high"}],
+        "tool_choice": "required",
+        "include": ["web_search_call.action.sources"],
+    }
+
+
+def _extract_web_search_sources(payload: dict[str, Any]) -> tuple[list[dict[str, str]], bool]:
+    """Read only URLs explicitly returned by the hosted web-search tool or its citations."""
+    sources: list[dict[str, str]] = []
+    performed = False
+    seen: set[str] = set()
+
+    def add(url: Any, title: Any = "", snippet: Any = "") -> None:
+        candidate = _text(url)
+        if not _is_valid_http_url(candidate) or candidate in seen:
+            return
+        seen.add(candidate)
+        sources.append({
+            "url": candidate,
+            "title": _text(title)[:240] or candidate,
+            "snippet": _text(snippet)[:500],
+        })
+
+    output = payload.get("output") if isinstance(payload.get("output"), list) else []
+    for item in output:
+        if not isinstance(item, dict):
+            continue
+        if item.get("type") == "web_search_call":
+            performed = True
+            action = item.get("action") if isinstance(item.get("action"), dict) else {}
+            raw_sources = action.get("sources") if isinstance(action.get("sources"), list) else []
+            for source in raw_sources:
+                if isinstance(source, dict):
+                    add(source.get("url"), source.get("title"), source.get("snippet"))
+        content = item.get("content") if isinstance(item.get("content"), list) else []
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            annotations = part.get("annotations") if isinstance(part.get("annotations"), list) else []
+            for annotation in annotations:
+                if isinstance(annotation, dict) and annotation.get("type") == "url_citation":
+                    add(annotation.get("url"), annotation.get("title"))
+    return sources, performed
+
+
+def _strip_unverified_urls(text: Any, allowed_urls: set[str]) -> str:
+    """Keep only search-sourced URLs in public-web answer text; preserve link labels."""
+    value = str(text or "")
+    if not value:
+        return value
+
+    def markdown_link(match: re.Match[str]) -> str:
+        label, url = match.group(1), match.group(2)
+        return match.group(0) if url in allowed_urls else label
+
+    value = re.sub(r"\[([^\]]{1,240})\]\((https?://[^\s)]+)\)", markdown_link, value, flags=re.IGNORECASE)
+
+    def bare_url(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        trailing = ""
+        while raw and raw[-1] in ".,;:!?":
+            trailing = raw[-1] + trailing
+            raw = raw[:-1]
+        return raw + trailing if raw in allowed_urls else trailing
+
+    return re.sub(r"https?://[^\s<>\]\[()\"']+", bare_url, value, flags=re.IGNORECASE)
+
+
+def _attach_verified_web_sources(data: dict[str, Any], response: Any, language: Any = "") -> dict[str, Any]:
+    """Discard model-invented link shells and build LinkCard only from search citations."""
+    result = dict(data) if isinstance(data, dict) else {}
+    sources = getattr(response, "web_search_sources", [])
+    verified = [dict(item) for item in sources if isinstance(item, dict) and _is_valid_http_url(item.get("url"))]
+    allowed_urls = {item["url"] for item in verified}
+    for field_name in ("answer", "text", "content", "message", "summary", "explanation"):
+        if isinstance(result.get(field_name), str):
+            result[field_name] = _strip_unverified_urls(result[field_name], allowed_urls)
+    artifacts = result.get("artifacts") if isinstance(result.get("artifacts"), list) else []
+    result["artifacts"] = [
+        item for item in artifacts
+        if not isinstance(item, dict)
+        or _text(item.get("type") or item.get("artifact_type") or item.get("kind")).lower().replace("-", "_")
+        not in {"link", "links", "hyperlink", "link_list", "linklist", "source_links", "link_card"}
+    ]
+    # Preserve answer text/other renderers, but never preserve an ungrounded link card.
+    raw_blocks = result.get("render_blocks") if isinstance(result.get("render_blocks"), list) else []
+    kept_blocks = []
+    for block in raw_blocks:
+        if not isinstance(block, dict):
+            continue
+        block_type = _text(block.get("type") or block.get("artifact_type") or block.get("kind")).lower().replace("-", "_")
+        if block_type in {"link", "links", "hyperlink", "link_list", "linklist", "source_links", "link_card"}:
+            continue
+        kept_blocks.append(block)
+    result.pop("link", None)
+    result.pop("links", None)
+    result.pop("source_links", None)
+    if verified:
+        link_items = [
+            {"url": item["url"], "title": item.get("title") or item["url"], "description": item.get("snippet", "")}
+            for item in verified[:12]
+        ]
+        first = link_items[0]
+        kept_blocks.append({
+            "type": "link",
+            "artifact_type": "link",
+            "title": (
+                "Джерела з інтернету" if str(language).lower().replace("_", "-").startswith(("uk", "ua"))
+                else "Источники из интернета" if str(language).lower().startswith("ru")
+                else "Web sources"
+            ),
+            "payload": {
+                "url": first["url"],
+                "href": first["url"],
+                "title": first["title"],
+                "description": first.get("description", ""),
+                "links": link_items,
+            },
+            "source": "openai_web_search_citations",
+        })
+    else:
+        key = _text(language).lower().replace("_", "-").split("-", 1)[0]
+        notices = {
+            "ru": "Не удалось получить подтверждённые ссылки из поиска. Я не буду подставлять непроверенный адрес.",
+            "uk": "Не вдалося отримати підтверджені посилання з пошуку. Я не підставлятиму неперевірену адресу.",
+            "ua": "Не вдалося отримати підтверджені посилання з пошуку. Я не підставлятиму неперевірену адресу.",
+            "en": "The search did not return verifiable source links, so I will not provide an unverified URL.",
+        }
+        notice = notices.get(key, notices["en"])
+        text_key = next((name for name in ("answer", "text", "content", "message") if isinstance(result.get(name), str)), "answer")
+        existing = _text(result.get(text_key))
+        result[text_key] = (existing + "\n\n" + notice).strip() if existing else notice
+    result["render_blocks"] = kept_blocks
+    return result
+
+
 
 class _ResponseResult:
     def __init__(self, payload: dict[str, Any]):
@@ -500,6 +684,7 @@ class _ResponseResult:
             _text(incomplete.get("reason"))
             if isinstance(incomplete, dict) else ""
         )
+        self.web_search_sources, self.web_search_performed = _extract_web_search_sources(payload)
 
     @staticmethod
     def _extract_output_text(payload: dict[str, Any]) -> str:
@@ -542,6 +727,9 @@ class _ResponsesCompat:
         model: str,
         input: Any,
         max_output_tokens: int | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+        include: list[str] | None = None,
     ) -> _ResponseResult:
         output_cap = FREE_OUTPUT_TOKEN_LIMIT if max_output_tokens is None else max(256, min(FREE_OUTPUT_TOKEN_LIMIT, int(max_output_tokens)))
         payload = {
@@ -551,6 +739,12 @@ class _ResponsesCompat:
             # JSON mode is required by the canonical SceneContract normalizer.
             "text": {"format": {"type": "json_object"}},
         }
+        if tools:
+            payload["tools"] = tools
+        if tool_choice:
+            payload["tool_choice"] = tool_choice
+        if include:
+            payload["include"] = include
         return _ResponseResult(
             self._client._post_json("/v1/responses", payload)
         )
@@ -3308,6 +3502,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             "CURRENT_USER_PROFILE": current_user_profile_min,
             "APRIL_PROJECT_IDENTITY": project_identity_min,
             "CURRENT_REQUEST": data.get("CURRENT_REQUEST") if preserve_current_verbatim else _semantic_compress(data.get("CURRENT_REQUEST"), current_budget),
+            "EXTERNAL_WEB_SEARCH": data.get("EXTERNAL_WEB_SEARCH") or {},
             "RETURN_LANGUAGE": data.get("RETURN_LANGUAGE") or "en",
             "INTERPRETATION": keep_intent,
             "DIALOGUE_BASED_PORTRAIT_PROFILE": data.get("DIALOGUE_BASED_PORTRAIT_PROFILE") or {},
@@ -3830,7 +4025,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             "PROTECTED_CURRENT_INPUT", "PROTECTED_STRUCTURED_DATA_EXTERNAL", "PROTECTED_STRUCTURED_DATA",
             "INTERPRETATION", "DIALOGUE_BASED_PORTRAIT_PROFILE", "DIALOGUE_COMMUNICATION", "C_ARTIFACT_RENDER_PLAN", "SCENE_CONTRACT", "INPUT_MODALITIES",
             "ATTACHMENT_INDEX", "ATTACHED_TEXT_FILES", "ATTACHMENT_COUNTS", "ROOM_KNOWLEDGE_CONTEXT", "DIALOGUE_RELATION",
-            "OUTPUT_BUDGET_POLICY", "HISTORY_REQUEST", "HISTORY_TOPIC_COUNT", "HISTORY_TOPIC_MINIMUM",
+            "OUTPUT_BUDGET_POLICY", "EXTERNAL_WEB_SEARCH", "HISTORY_REQUEST", "HISTORY_TOPIC_COUNT", "HISTORY_TOPIC_MINIMUM",
             "HISTORY_TIME_WINDOW", "CONTINUATION_GUIDANCE", "LAST_TURN_LINK", "DIALOGUE_TRANSITION_ANALYSIS", "DIALOGUE_ANCHOR", "CONTINUATION_CONTEXT",
             "DIALOGUE_HISTORY_TOPICS", "DIALOGUE_TOPIC_INDEX", "DIALOGUE_KNOWN_TOPIC_COUNT",
             "RECENT_DIALOGUE_EXCHANGE_WINDOW", "RECENT_BRANCH_ANCHOR",
@@ -4386,7 +4581,7 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
             "RETURN_LANGUAGE", "OUTPUT_CONTRACT", "REQUEST_SEQUENCE",
             "PROTECTED_CURRENT_INPUT", "PROTECTED_STRUCTURED_DATA_EXTERNAL",
             "PROTECTED_STRUCTURED_DATA", "INTERPRETATION", "DIALOGUE_RELATION",
-            "SCENE_CONTRACT", "C_ARTIFACT_RENDER_PLAN", "INPUT_MODALITIES",
+            "EXTERNAL_WEB_SEARCH", "SCENE_CONTRACT", "C_ARTIFACT_RENDER_PLAN", "INPUT_MODALITIES",
             "ATTACHMENT_INDEX", "ATTACHED_TEXT_FILES", "ATTACHMENT_COUNTS", "ROOM_KNOWLEDGE_CONTEXT", "OUTPUT_BUDGET_POLICY",
         )
         for key in keep_always:
@@ -4705,6 +4900,47 @@ def _fit_structured_prompt(structured: dict[str, Any], reserved_prompt_tokens: i
                 ),
             })
             return ultra_system, ultra_card, ultra_total, "free_ultra_minimal"
+
+    if total > MAX_PROMPT_TOKENS:
+        # A short ordinary request must not fall back merely because optional
+        # memory/room metadata was oversized. Keep the exact current request and
+        # mandatory public-search query; do not discard protected data or files.
+        has_external_sources = bool(
+            externalized_structures
+            or (data.get("PROTECTED_STRUCTURED_DATA") or [])
+            or data.get("PROTECTED_CURRENT_INPUT")
+            or any(isinstance(item, dict) and item.get("content_available")
+                   for item in (data.get("ATTACHED_TEXT_FILES") or []))
+            or data.get("ATTACHMENT_INDEX")
+        )
+        if not has_external_sources and len(source_current_request) <= 1400:
+            web_search_card = data.get("EXTERNAL_WEB_SEARCH") if isinstance(data.get("EXTERNAL_WEB_SEARCH"), dict) else {}
+            rescue_card = {
+                "CURRENT_REQUEST": source_current_request,
+                "RETURN_LANGUAGE": data.get("RETURN_LANGUAGE") or "en",
+                "DIALOGUE_RELATION": data.get("DIALOGUE_RELATION") or "NEW",
+                "INTERPRETATION": {
+                    key: value for key, value in interpretation_card.items()
+                    if key in {"task", "requested_outputs", "wants_links", "wants_graph", "wants_image", "wants_video", "wants_code", "wants_file"}
+                },
+                "EXTERNAL_WEB_SEARCH": web_search_card,
+            }
+            rescue_system = (
+                "Answer the exact CURRENT_REQUEST in RETURN_LANGUAGE. Preserve its meaning. "
+                "If EXTERNAL_WEB_SEARCH.required=true, use the required web_search tool, "
+                "answer from current search results, and provide only URLs returned by that tool. "
+                "Do not invent links or claim a search was performed without tool evidence. Return valid JSON."
+            )
+            rescue_json = _json_card(rescue_card)
+            rescue_total = _estimate_tokens(rescue_system) + _estimate_tokens(rescue_json) + max(0, int(reserved_prompt_tokens))
+            if rescue_total <= MAX_PROMPT_TOKENS:
+                _log_json("PROMPT_EXACT_REQUEST_RESCUE", {
+                    "status": "applied", "previous_estimate": total,
+                    "final_estimate": rescue_total, "budget": MAX_PROMPT_TOKENS,
+                    "external_web_search": bool(web_search_card.get("required")),
+                    "current_request_chars": len(source_current_request),
+                })
+                return rescue_system, rescue_json, rescue_total, "exact_request_rescue"
 
     if total > MAX_PROMPT_TOKENS:
         # This remaining case is a genuine Free input-capacity limit (e.g. an
@@ -5619,6 +5855,12 @@ def _build_input(req: MachineRequest, diagnostics_out: dict[str, Any] | None = N
     video_scene_contract_card = request_structure_card.get("video_scene_contract") if isinstance(request_structure_card.get("video_scene_contract"), dict) else {}
 
     structured = {
+        "EXTERNAL_WEB_SEARCH": ({
+            "required": True,
+            "query": _clip(routing.get("web_search_query") or current, 700),
+            "context": _clip(routing.get("web_search_context"), 900),
+            "policy": "Use the Responses web_search tool. Return only source URLs provided by its search citations.",
+        } if routing.get("web_search_required") else {}),
         "AUTHENTICATED_IDENTITY": authenticated_identity,
         "CURRENT_USER_PROFILE": current_user_profile,
         "APRIL_PROJECT_IDENTITY": get_april_project_identity(),
@@ -6966,6 +7208,22 @@ def _direct_structured_output_block(data: dict[str, Any], field_name: str, canon
     else:
         return None
 
+    if canonical_type == "link":
+        links_value = payload.get("links") if isinstance(payload.get("links"), list) else []
+        valid_links = []
+        for item in links_value:
+            candidate = item if isinstance(item, str) else (item.get("url") or item.get("href") if isinstance(item, dict) else "")
+            if _is_valid_http_url(candidate):
+                valid_links.append(dict(item) if isinstance(item, dict) else {"url": _text(item)})
+        direct_url = payload.get("url") or payload.get("href")
+        if _is_valid_http_url(direct_url):
+            payload["url"] = _text(direct_url)
+            payload["href"] = _text(direct_url)
+        if not valid_links and not _is_valid_http_url(direct_url):
+            return None
+        if valid_links:
+            payload["links"] = valid_links
+
     # Image prompts/specifications are not image assets. They stay on the existing
     # generator path and are never converted into blank gallery cards here.
     if canonical_type in {"image", "gallery"} and not _has_concrete_image_source(payload):
@@ -7104,7 +7362,10 @@ def _provider_render_block_is_concrete(block: dict[str, Any]) -> bool:
         links = payload.get("links")
         if isinstance(links, list):
             values.extend(item if isinstance(item, str) else ((item.get("url") or item.get("href")) if isinstance(item, dict) else "") for item in links)
-        return any(isinstance(value, str) and value.strip().lower().startswith(("http://", "https://")) for value in values)
+        return any(_is_valid_http_url(value) for value in values) or any(
+            _is_valid_http_url(item if isinstance(item, str) else (item.get("url") or item.get("href") if isinstance(item, dict) else ""))
+            for item in (links if isinstance(links, list) else [])
+        )
     if block_type == "file":
         return any(str(payload.get(key) or block.get(key) or "").strip() for key in ("url", "href", "path", "content", "file_url", "download_url", "file_data_uri", "data_uri", "base64"))
     return bool(payload)
@@ -8162,6 +8423,7 @@ async def generate_text(
                 model=MODEL,
                 input=base_input,
                 max_output_tokens=FREE_OUTPUT_TOKEN_LIMIT,
+                **_web_search_call_options(request),
             )
             provider_retries = 0
             prior_usage_data: dict[str, int] = {}
@@ -8238,6 +8500,7 @@ async def generate_text(
                     model=MODEL,
                     input=retry_input,
                     max_output_tokens=retry_output_cap,
+                    **_web_search_call_options(request),
                 )
                 provider_retries = 1
                 _apr_timing_log("openai_recovery_roundtrip", retry_started,
@@ -8292,6 +8555,8 @@ async def generate_text(
                 "refusal_adapter": refusal_adapter_status,
                 "output_limit_mode": "free_explicit_8000_token_cap",
                 "incomplete_reason": _text(getattr(response, "incomplete_reason", "")) or None,
+                "web_search_performed": bool(getattr(response, "web_search_performed", False)),
+                "web_search_source_count": len(getattr(response, "web_search_sources", []) or []),
                 "usage": usage_data or None,
                 "cost": _calculate_cost(usage_data) if usage_data else {"estimated_cost_usd": None, "pricing_configured": False},
             }
@@ -8323,13 +8588,27 @@ async def generate_text(
             else:
                 try:
                     decoded = _json_load(raw)
-                    # C_IT_ROOM is the single owner of verified site-navigation enrichment.
-                    # Apply its route/control evidence before canonical normalization and SceneContract.
-                    try:
-                        from blocks.C_IT_ROOM import ensure_site_navigation_response as _ensure_site_navigation_response
-                        decoded = _ensure_site_navigation_response(decoded, request)
-                    except Exception as _site_render_error:
-                        _apr_timing_log("site_navigation_render_recovery_unavailable", None, error=type(_site_render_error).__name__)
+                    web_search_required = bool((request.routing or {}).get("web_search_required")) if isinstance(request.routing, dict) else False
+                    display_language_for_search = _text(
+                        (request.constraints or {}).get("display_language")
+                        or (request.constraints or {}).get("provider_output_language")
+                        or ""
+                    )
+                    if web_search_required:
+                        decoded = _attach_verified_web_sources(decoded, response, display_language_for_search)
+                        _apr_timing_log(
+                            "web_search_sources_normalized", None,
+                            web_search_performed=bool(getattr(response, "web_search_performed", False)),
+                            verified_source_count=len(getattr(response, "web_search_sources", []) or []),
+                        )
+                    # C_IT_ROOM is the single owner of verified April UI navigation.
+                    # External/public-site tasks must never be enriched with April-local routes.
+                    if not web_search_required:
+                        try:
+                            from blocks.C_IT_ROOM import ensure_site_navigation_response as _ensure_site_navigation_response
+                            decoded = _ensure_site_navigation_response(decoded, request)
+                        except Exception as _site_render_error:
+                            _apr_timing_log("site_navigation_render_recovery_unavailable", None, error=type(_site_render_error).__name__)
                     display_language = _text(
                         (request.constraints or {}).get("display_language")
                         or (request.constraints or {}).get("provider_output_language")
