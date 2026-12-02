@@ -63,7 +63,7 @@ def _scaled_prompt_tokens(base_tokens: int) -> int:
     return max(1, int(round(int(base_tokens) * FREE_PROMPT_SCALE)))
 
 TRANSLATION_ROUTE_VERSION = "botru_embedded_language_negotiation_v3_english_working_bridge"
-PROVIDER_ROUTER_VERSION = "free_provider_router_v14_single_output_authority_lossless_repair_context"
+PROVIDER_ROUTER_VERSION = "free_provider_router_v15_web_room_responses_tool_compat"
 
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
@@ -530,54 +530,27 @@ def _is_valid_http_url(value: Any) -> bool:
 
 
 def _web_search_call_options(request: Any) -> dict[str, Any]:
-    """Attach the Responses API hosted web-search tool only to explicit public lookups."""
+    """Ask C_WEB_ROOM for the canonical Responses API hosted-search options."""
     routing = request.routing if isinstance(getattr(request, "routing", None), dict) else {}
     if not bool(routing.get("web_search_required")):
         return {}
-    return {
-        "tools": [{"type": "web_search", "external_web_access": True, "search_context_size": "high"}],
-        "tool_choice": "required",
-        "include": ["web_search_call.action.sources"],
-    }
+    from blocks.C_WEB_ROOM import prepare_search_contract, openai_web_search_options
+
+    query = _text(routing.get("web_search_query")) or _provider_current_request(request)
+    contract = prepare_search_contract(
+        query,
+        context=routing.get("web_search_context") or "",
+        display_language=(request.constraints or {}).get("display_language") if isinstance(getattr(request, "constraints", None), dict) else "",
+    )
+    routing["web_search_contract"] = contract
+    routing["web_search_room"] = "C_WEB_ROOM"
+    return openai_web_search_options(contract, search_context_size="high")
 
 
 def _extract_web_search_sources(payload: dict[str, Any]) -> tuple[list[dict[str, str]], bool]:
-    """Read only URLs explicitly returned by the hosted web-search tool or its citations."""
-    sources: list[dict[str, str]] = []
-    performed = False
-    seen: set[str] = set()
-
-    def add(url: Any, title: Any = "", snippet: Any = "") -> None:
-        candidate = _text(url)
-        if not _is_valid_http_url(candidate) or candidate in seen:
-            return
-        seen.add(candidate)
-        sources.append({
-            "url": candidate,
-            "title": _text(title)[:240] or candidate,
-            "snippet": _text(snippet)[:500],
-        })
-
-    output = payload.get("output") if isinstance(payload.get("output"), list) else []
-    for item in output:
-        if not isinstance(item, dict):
-            continue
-        if item.get("type") == "web_search_call":
-            performed = True
-            action = item.get("action") if isinstance(item.get("action"), dict) else {}
-            raw_sources = action.get("sources") if isinstance(action.get("sources"), list) else []
-            for source in raw_sources:
-                if isinstance(source, dict):
-                    add(source.get("url"), source.get("title"), source.get("snippet"))
-        content = item.get("content") if isinstance(item.get("content"), list) else []
-        for part in content:
-            if not isinstance(part, dict):
-                continue
-            annotations = part.get("annotations") if isinstance(part.get("annotations"), list) else []
-            for annotation in annotations:
-                if isinstance(annotation, dict) and annotation.get("type") == "url_citation":
-                    add(annotation.get("url"), annotation.get("title"))
-    return sources, performed
+    """Delegate source validation and extraction to the canonical C_WEB_ROOM."""
+    from blocks.C_WEB_ROOM import collect_web_search_sources
+    return collect_web_search_sources(payload)
 
 
 def _strip_unverified_urls(text: Any, allowed_urls: set[str]) -> str:
@@ -736,9 +709,12 @@ class _ResponsesCompat:
             "model": model,
             "input": input,
             "max_output_tokens": output_cap,
-            # JSON mode is required by the canonical SceneContract normalizer.
-            "text": {"format": {"type": "json_object"}},
         }
+        # The Responses API rejects hosted Web Search together with JSON mode.
+        # The canonical prompt still requires a JSON object; the parser validates
+        # it after the tool-enabled response. Keep JSON mode for ordinary turns.
+        if not tools:
+            payload["text"] = {"format": {"type": "json_object"}}
         if tools:
             payload["tools"] = tools
         if tool_choice:
@@ -5857,9 +5833,11 @@ def _build_input(req: MachineRequest, diagnostics_out: dict[str, Any] | None = N
     structured = {
         "EXTERNAL_WEB_SEARCH": ({
             "required": True,
+            "room": "C_WEB_ROOM",
+            "provider": "OpenAI Responses API web_search",
             "query": _clip(routing.get("web_search_query") or current, 700),
             "context": _clip(routing.get("web_search_context"), 900),
-            "policy": "Use the Responses web_search tool. Return only source URLs provided by its search citations.",
+            "policy": "Search the exact request. Return only URLs provided by web_search_call sources or URL citation annotations; never invent, repair or recycle a link.",
         } if routing.get("web_search_required") else {}),
         "AUTHENTICATED_IDENTITY": authenticated_identity,
         "CURRENT_USER_PROFILE": current_user_profile,
