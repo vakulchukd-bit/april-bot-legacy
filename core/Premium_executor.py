@@ -86,7 +86,7 @@ from blocks.Premium_state_manager import (
 )
 
 
-PROCESSOR_VERSION = "april_premium_executor_single_route_v23_scene_contract_integrity"
+PROCESSOR_VERSION = "april_premium_executor_single_route_v24_web_scene_delivery_integrity"
 CANONICAL_ROUTE = "/api/v1/chat"
 
 
@@ -8544,6 +8544,39 @@ async def execute(
     if not isinstance(raw, dict):
         raise RuntimeError("PROVIDER_CONTRACT_MISSING")
 
+    # A provider-activated C_WEB_ROOM route must survive the Executor's second
+    # interpretation/output gate. The Provider mutates a shallow request copy;
+    # synchronize the authoritative output allow-list explicitly before packaging.
+    provider_metadata = raw.get("metadata") if isinstance(raw.get("metadata"), dict) else {}
+    web_delivery = provider_metadata.get("web_search_delivery") if isinstance(provider_metadata.get("web_search_delivery"), dict) else {}
+    if web_delivery.get("required"):
+        _web_allowed_outputs = web_delivery.get("renderer_outputs") if isinstance(web_delivery.get("renderer_outputs"), list) else ["text", "link"]
+        _web_intent = interpretation.get("intent") if isinstance(interpretation.get("intent"), dict) else {}
+        _web_outputs = _web_intent.get("requested_outputs") if isinstance(_web_intent.get("requested_outputs"), list) else []
+        _web_outputs = list(_web_outputs)
+        for _web_output in ["text", "link", *[v for v in _web_allowed_outputs if v in {"diagram", "table", "graph"}]]:
+            if _web_output not in _web_outputs:
+                _web_outputs.append(_web_output)
+        _web_intent["requested_outputs"] = _web_outputs
+        _web_intent["wants_links"] = True
+        _web_intent["external_web_search_required"] = True
+        _web_intent["web_search_delivery"] = dict(web_delivery)
+        interpretation["intent"] = _web_intent
+        interpretation["requested_outputs"] = list(dict.fromkeys([
+            *(interpretation.get("requested_outputs") or []), *_web_outputs
+        ]))
+        request.requested_outputs = list(dict.fromkeys([
+            *(request.requested_outputs or []), *_web_outputs
+        ]))
+        _apr_timing_log(
+            "web_research_delivery_contract_propagated", None,
+            performed=bool(web_delivery.get("performed")),
+            verified_source_count=int(web_delivery.get("verified_source_count") or 0),
+            renderer_outputs=_web_outputs,
+            image_generation_allowed=False,
+            scene_contract_required=True,
+        )
+
     # IT Room enrichment is performed once by the provider parser before response normalization.
 
     # A selected artifact revision is complete only if the response contains a
@@ -9932,6 +9965,10 @@ async def execute(
     _scene_requested_outputs = list(
         (interpretation.get("intent") or {}).get("requested_outputs") or []
     )
+    if web_delivery.get("required"):
+        for _web_output in ("text", "link", *[v for v in (web_delivery.get("renderer_outputs") or []) if v in {"diagram", "table", "graph"}]):
+            if _web_output not in _scene_requested_outputs:
+                _scene_requested_outputs.append(_web_output)
     normalized_blocks = prepare_render_blocks_for_room_dispatch(
         packaged.get("render_blocks") or [],
         answer=answer,
