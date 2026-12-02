@@ -145,6 +145,17 @@ _EXTERNAL_LOOKUP_TARGET = re.compile(
     r"укренерг\w*|обленерг\w*|apple|google|telegram|monobank|privatbank)",
     re.IGNORECASE,
 )
+_GENERIC_TOPIC_RESEARCH = re.compile(
+    r"(?:найд\w*|поищ\w*|ищи|исследу\w*|search|research|look\s+up)"
+    r".{0,45}\b(?:про|об|обо|about|on)\s+[^.!?]{2,}",
+    re.IGNORECASE | re.DOTALL,
+)
+_PRIVATE_SEARCH_TARGET = re.compile(
+    r"(?:в\s+(?:истори\w*|переписк\w*|диалог\w*|сообщени\w*|памят\w*|файлах|вложени\w*)|"
+    r"из\s+(?:истори\w*|переписк\w*|диалог\w*|сообщени\w*|файлов)|"
+    r"наши\s+сообщени\w*|предыдущ\w*\s+(?:ответ|сообщени\w*))",
+    re.IGNORECASE,
+)
 _APRIL_INTERNAL_UI_TARGET = re.compile(
     r"(?:\bаприл\w*|\bapril\b).{0,70}(?:интерфейс|кабинет|истори\w*|кнопк\w*|страниц\w*|веб[- ]?приложен\w*)|"
     r"(?:интерфейс|кабинет|истори\w*|кнопк\w*).{0,70}(?:\bаприл\w*|\bapril\b)",
@@ -159,7 +170,12 @@ def _looks_like_external_web_lookup(value: Any) -> bool:
         return False
     if re.search(r"(?i)https?://|\bwww\.|\b[a-z0-9.-]+\.(?:com|org|net|ua|gov|info|io|co\.[a-z]{2})\b", text):
         return True
-    return bool(_EXTERNAL_LOOKUP_ACTION.search(text) and _EXTERNAL_LOOKUP_TARGET.search(text))
+    if _EXTERNAL_LOOKUP_ACTION.search(text) and _EXTERNAL_LOOKUP_TARGET.search(text):
+        return True
+    # A natural request like "найди что-нибудь про автомобиль" is a research
+    # request even without the literal word "интернет". Keep private-history and
+    # attachment searches on their own routes.
+    return bool(_GENERIC_TOPIC_RESEARCH.search(text) and not _PRIVATE_SEARCH_TARGET.search(text))
 
 
 def _is_generic_link_followup(value: Any) -> bool:
