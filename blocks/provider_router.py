@@ -63,7 +63,7 @@ def _scaled_prompt_tokens(base_tokens: int) -> int:
     return max(1, int(round(int(base_tokens) * FREE_PROMPT_SCALE)))
 
 TRANSLATION_ROUTE_VERSION = "botru_embedded_language_negotiation_v3_english_working_bridge"
-PROVIDER_ROUTER_VERSION = "free_provider_router_v15_web_room_responses_tool_compat"
+PROVIDER_ROUTER_VERSION = "free_provider_router_v16_verified_web_links"
 
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
@@ -541,6 +541,7 @@ def _web_search_call_options(request: Any) -> dict[str, Any]:
         query,
         context=routing.get("web_search_context") or "",
         display_language=(request.constraints or {}).get("display_language") if isinstance(getattr(request, "constraints", None), dict) else "",
+        include_images=False,  # Free gets verified text sources/links; image search is a Premium visual add-on.
     )
     routing["web_search_contract"] = contract
     routing["web_search_room"] = "C_WEB_ROOM"
