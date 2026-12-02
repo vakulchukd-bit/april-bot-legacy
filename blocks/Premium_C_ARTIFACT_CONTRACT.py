@@ -2725,7 +2725,10 @@ def _filter_requested_scene_blocks(
             allowed.append(block)
             continue
         if kind in {"image", "gallery"}:
-            if visual_family_requested:
+            # Raster/gallery renderers remain explicitly requested (or separately
+            # authorized by the sanitized IT-reference policy below). This keeps
+            # web image retrieval distinct from generated-image permission.
+            if visual_family_requested and _scene_payload_has_content(kind, _render_payload(block), block):
                 allowed.append(block)
                 continue
             payload = _render_payload(block)
@@ -2750,6 +2753,16 @@ def _filter_requested_scene_blocks(
             if verified_reference_gallery:
                 allowed.append(block)
             continue
+        # OpenAI's completed response is the source of truth for concrete typed
+        # outputs. Preserve its diagrams, tables, graphs, formulas, links, code,
+        # files, etc. even if the earlier April interpretation only said "text".
+        # Never use this exception for video, and never bypass concrete-payload
+        # validation or the explicit raster/gallery gate above.
+        if block.get("provider_origin") == "openai_response" and kind != "video":
+            payload = _render_payload(block)
+            if _scene_payload_has_content(kind, payload, block):
+                allowed.append(block)
+                continue
         if kind in requested:
             allowed.append(block)
             continue
@@ -7067,7 +7080,7 @@ def _canonical_scene_blocks(scene: MachineScene) -> List[Dict[str, Any]]:
     web_delivery_for_request = metadata_for_request.get("web_search_delivery") if isinstance(metadata_for_request.get("web_search_delivery"), dict) else {}
     if web_delivery_for_request.get("required"):
         expanded_web_outputs = list(requested_outputs_for_request) if isinstance(requested_outputs_for_request, (list, tuple, set)) else []
-        for web_output in ("text", "link", *[value for value in (web_delivery_for_request.get("renderer_outputs") or []) if value in {"diagram", "table", "graph"}]):
+        for web_output in ("text", "link", *[value for value in (web_delivery_for_request.get("renderer_outputs") or []) if value in {"diagram", "table", "graph", "gallery"}]):
             if web_output not in expanded_web_outputs:
                 expanded_web_outputs.append(web_output)
         requested_outputs_for_request = expanded_web_outputs
@@ -7457,7 +7470,7 @@ def build_scene_contract(scene: MachineScene) -> SceneContract:
     web_delivery = metadata_for_gate.get("web_search_delivery") if isinstance(metadata_for_gate.get("web_search_delivery"), dict) else {}
     if web_delivery.get("required"):
         expanded_outputs = list(gate_outputs) if isinstance(gate_outputs, (list, tuple, set)) else []
-        for web_output in ("text", "link", *[value for value in (web_delivery.get("renderer_outputs") or []) if value in {"diagram", "table", "graph"}]):
+        for web_output in ("text", "link", *[value for value in (web_delivery.get("renderer_outputs") or []) if value in {"diagram", "table", "graph", "gallery"}]):
             if web_output not in expanded_outputs:
                 expanded_outputs.append(web_output)
         gate_outputs = expanded_outputs
