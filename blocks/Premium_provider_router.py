@@ -62,7 +62,7 @@ def _scaled_prompt_tokens(base_tokens: int) -> int:
     return max(1, int(round(int(base_tokens) * PREMIUM_PROMPT_SCALE)))
 
 TRANSLATION_ROUTE_VERSION = "botru_embedded_language_negotiation_v3_english_working_bridge"
-PROVIDER_ROUTER_VERSION = "premium_provider_router_v18_web_room_responses_tool_compat"
+PROVIDER_ROUTER_VERSION = "premium_provider_router_v19_web_research_scene_delivery"
 
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
@@ -86,6 +86,15 @@ EXTERNAL WEB RESEARCH AND SOURCE LINKS:
 - Treat April's own interface/navigation as a separate domain: use the verified IT Room site map for April UI questions, not external web search.
 - Base factual claims about searched websites on the retrieved results. Use exact source URLs returned by web_search citations/sources; never invent or repair a domain, path, query string, or download URL.
 - If no verified search source is returned, state that the lookup could not be verified. Do not manufacture a LinkCard or clickable URL.
+
+WEB RESEARCH → ONE SCENECONTRACT DELIVERY (REQUIRED WHEN EXTERNAL_WEB_SEARCH.required=true):
+- Always return one complete user-facing explanation in RETURN_LANGUAGE. Do not return only a heading, a generic promise to search, or a bare phrase such as “here are search results”. Give the answer first, then explain the key findings, relevance, limits/uncertainty, and what the user can do next. Respect an explicit request for brevity.
+- Every factual statement that depends on web research must be grounded in the retrieved sources. Use concise inline source references where supported; the executor will append one verified LinkCard containing the exact URLs returned by OpenAI. Never invent a source title, URL, domain, path, image or download address.
+- If EXTERNAL_WEB_SEARCH.visual_output is “diagram”, create one concrete DiagramRenderer/SvgBlock payload showing only relationships or steps supported by the retrieved material. If it is “table”, create one useful TableBlock with source-grounded rows/columns (for example: symptom, possible cause, distinguishing sign, next check). If it is “graph”, create one GraphBlock only when the retrieved material contains actual comparable numeric/time-series values; otherwise explain why a graph is not justified and do not invent values.
+- If visual_output is empty, choose an additional diagram/table/graph only when it materially clarifies the researched answer. Do not make a visual merely to satisfy a quota. The verified LinkCard is still required.
+- The visible explanation, every renderer title/caption/label, and every table/diagram/graph annotation must be complementary, non-duplicative, and in RETURN_LANGUAGE. Put the complete conclusion in text; use a renderer only for information it communicates better than prose.
+- A web lookup does not authorize image generation. Never set wants_image, never invoke the image generator, and never create a GalleryBlock from guessed image URLs. A source-image gallery is permitted only when actual image assets/URLs were explicitly supplied as verified data by the provider and pass the image-source contract. Otherwise use a table/diagram/graph when appropriate, plus the verified LinkCard.
+- All text, source links, and permitted structured visuals must remain in the same canonical response and pass through the single final Premium SceneContract. Do not return a second answer or a separate scene.
 
 APRIL SITE NAVIGATION CONTEXT:
 When ROOM_KNOWLEDGE_CONTEXT contains site_navigation_map, answer interface-help questions from that map. If ROOM_KNOWLEDGE_CONTEXT.it.response_guidance is present, follow it as the IT Room's task-specific response protocol; use the attached site_ui_help_playbook, site_ui_screen_registry, site_ui_search and site_ui_screenshot_evidence to identify the exact control and explain it in natural conversational language. Give a clickable Markdown link with the exact relative route, then visible card/button labels and clear ordered steps; if lost, offer the main chat link [April](/). Add a DiagramRenderer block only when the user explicitly asks for a diagram/visual route map or when the route relationships genuinely clarify the next action. A diagram must add navigation structure (for example, route-to-route transitions), not copy the prose steps or repeat the answer's headings. When a diagram does not add new information, return the text and links only. Use only map routes; do not invent the site origin or URL anchors. If a card has no verified direct URL, link its parent page and tell the user which card to click. Never claim to have clicked, changed a setting, purchased Premium, or deleted data for the user. Do not promise empty/unimplemented functions or route ordinary users to admin.
@@ -5283,6 +5292,14 @@ def _build_input(req: MachineRequest, diagnostics_out: dict[str, Any] | None = N
             "query": _clip(routing.get("web_search_query") or current, 700),
             "context": _clip(routing.get("web_search_context"), 900),
             "source_policy": "Use only exact public URLs returned by web_search_call sources or URL citation annotations; do not invent or repair links.",
+            "delivery_contract": dict(routing.get("web_search_delivery") or {
+                "required": True,
+                "explanation_required": True,
+                "verified_link_card_required": True,
+                "visual_output": "",
+                "image_generation_allowed": False,
+                "scene_contract_required": True,
+            }),
         } if routing.get("web_search_required") else {}),
         "SELECTED_ROOMS": routing.get("selected_rooms") or [],
         # Present only when Interpretation selected April site-navigation help.
@@ -6511,6 +6528,45 @@ def _provider_current_request(request: Any) -> str:
         if candidate:
             return candidate[:4000]
 
+def _select_web_visual_output(query: Any) -> str:
+    """Choose at most one evidence-friendly visual candidate for web research.
+
+    This only authorizes a structured renderer; it never authorizes raster-image
+    generation. LinkCard + explanation remain mandatory for every web lookup.
+    """
+    source = _text(query).lower().replace("ё", "е")
+    if not source:
+        return ""
+
+    # An explicit visual request takes priority, but only for renderers supported
+    # by the structured research contract (not generated images).
+    if re.search(r"(?:схем\w*|диаграм\w*|flow\s*chart|diagram|schematic)", source):
+        return "diagram"
+    if re.search(r"(?:таблиц\w*|сравн\w*|compare|comparison|versus|\bvs\.?\b|разниц\w*|плюс\w*\s+и\s+минус\w*)", source):
+        return "table"
+    if re.search(r"(?:график\w*|динамик\w*|тренд\w*|статистик\w*|chart|graph|trend|statistics|over\s+time)", source):
+        return "graph"
+
+    # Procedures, repairs and sequences benefit from a process diagram.
+    if re.search(
+        r"(?:как\s+(?:заменить|поменять|снять|установить|подключить|разобрать|собрать|настроить|выполнить)|"
+        r"инструкц\w*|порядок\s+(?:работ|действий|замены)|этап\w*|пошагов\w*|"
+        r"how\s+to|step[- ]by[- ]step|installation|replacement|repair\s+procedure|disassembly|assembly)",
+        source,
+    ):
+        return "diagram"
+
+    # Troubleshooting or symptoms are best organized as a source-grounded table.
+    if re.search(
+        r"(?:проблем\w*|неисправност\w*|симптом\w*|ошибк\w*|причин\w*|поломк\w*|что\s+ломается|"
+        r"troubleshoot\w*|symptom\w*|fault\w*|problem\w*|common\s+issues)",
+        source,
+    ):
+        return "table"
+
+    return ""
+
+
 def _request_needs_web_search(request: Any) -> bool:
     """Whether this Premium turn explicitly needs a live public-web lookup."""
     try:
@@ -6580,7 +6636,19 @@ def _request_needs_web_search(request: Any) -> bool:
         r"[\s.!?]*(?:give|send|share|show|find)\s+(?:me\s+)?(?:the\s+)?(?:link|url)\s*[.!?]*",
         source, re.I,
     ))
-    return bool(has_url or explicit_lookup or short_link_followup)
+    current_public_lookup = bool(
+        re.search(r"(?:сегодня|сейчас|завтра|вчера|последн\w*|актуальн\w*|текущ\w*|latest|current|today|tomorrow|this week|recent)", source, re.I)
+        and re.search(
+            r"(?:новост\w*|событи\w*|произошл\w*|обновлен\w*|что\s+нового|"
+            r"курс\w*|погод\w*|цен\w*|стоимост\w*|статус\w*|отключен\w*|"
+            r"график\w*|расписан\w*|рейтинг\w*|наличи\w*|рын\w*|президент\w*|"
+            r"министр\w*|директор\w*|руководител\w*|глава\s+|модел\w*|верси\w*|релиз\w*|"
+            r"website|site|web|price|rate|weather|schedule|status|news|event|update|version|release|"
+            r"president|minister|director|ceo|model|availability|outage|shutdown)",
+            source, re.I,
+        )
+    )
+    return bool(has_url or explicit_lookup or short_link_followup or current_public_lookup)
 
 
 def _activate_web_room_request(request: Any) -> dict[str, Any]:
@@ -6630,6 +6698,7 @@ def _activate_web_room_request(request: Any) -> dict[str, Any]:
         (getattr(request, "constraints", {}) or {}).get("display_language")
         if isinstance(getattr(request, "constraints", {}), dict) else ""
     )
+    visual_output = _select_web_visual_output(query)
     contract = prepare_search_contract(query, context=context, display_language=display_language)
     routing.update({
         "web_search_required": True,
@@ -6637,6 +6706,15 @@ def _activate_web_room_request(request: Any) -> dict[str, Any]:
         "web_search_context": contract.get("context") or context[:900],
         "web_search_contract": contract,
         "web_search_room": "C_WEB_ROOM",
+        "web_search_delivery": {
+            "required": True,
+            "explanation_required": True,
+            "verified_link_card_required": True,
+            "visual_output": visual_output,
+            "visual_output_policy": "one_source_grounded_structured_visual_only_when_materially_useful",
+            "image_generation_allowed": False,
+            "scene_contract_required": True,
+        },
     })
     selected_rooms = routing.get("selected_rooms") if isinstance(routing.get("selected_rooms"), list) else []
     if not any(
@@ -6656,15 +6734,22 @@ def _activate_web_room_request(request: Any) -> dict[str, Any]:
         for target in (structured_intent, interpretation):
             outputs = target.get("requested_outputs") if isinstance(target.get("requested_outputs"), list) else []
             outputs = list(outputs)
-            for output in ("text", "link"):
+            required_outputs = ["text", "link"]
+            if visual_output in {"diagram", "table", "graph"}:
+                required_outputs.append(visual_output)
+            for output in required_outputs:
                 if output not in outputs:
                     outputs.append(output)
             target["requested_outputs"] = outputs
             target["wants_links"] = True
             target["external_web_search_required"] = True
+            target["web_search_delivery"] = dict(routing.get("web_search_delivery") or {})
     request_outputs = getattr(request, "requested_outputs", None)
     if isinstance(request_outputs, list):
-        for output in ("text", "link"):
+        required_outputs = ["text", "link"]
+        if visual_output in {"diagram", "table", "graph"}:
+            required_outputs.append(visual_output)
+        for output in required_outputs:
             if output not in request_outputs:
                 request_outputs.append(output)
     return contract
@@ -8127,6 +8212,11 @@ async def generate_text(
     started = time.perf_counter()
     failure_code = ""
     contract: dict[str, Any] | None = None
+    # Initialized before any SDK/build step so a controlled provider fallback can
+    # still report a truthful web-search delivery state without referencing an
+    # unassigned response object.
+    response = None
+    web_search_sources: list[dict[str, str]] = []
     usage_data: dict[str, int] = {}
     input_diagnostics: dict[str, Any] = {}
     response_summary: dict[str, Any] = {}
@@ -8799,6 +8889,19 @@ async def generate_text(
         machine_response["metadata"]["provider_retries"] = int(locals().get("provider_retries", 0))
         machine_response["metadata"]["provider_output_limit"] = PREMIUM_OUTPUT_TOKEN_LIMIT
         machine_response["metadata"]["provider_output_limit_mode"] = "premium_explicit_12000_token_cap"
+        if web_search_required:
+            _web_delivery = dict((request.routing or {}).get("web_search_delivery") or {})
+            machine_response["metadata"]["web_search_delivery"] = {
+                **_web_delivery,
+                "required": True,
+                "performed": bool(getattr(response, "web_search_performed", bool(web_search_sources))),
+                "verified_source_count": len(web_search_sources),
+                "renderer_outputs": list(dict.fromkeys([
+                    "text", "link", *([_web_delivery.get("visual_output")] if _web_delivery.get("visual_output") in {"diagram", "table", "graph"} else [])
+                ])),
+                "source_policy": "openai_verified_public_urls_only",
+                "scene_contract_required": True,
+            }
         if usage_data:
             machine_response["metadata"]["usage"] = usage_data
             machine_response["metadata"]["usage_cost"] = _calculate_cost(usage_data)
