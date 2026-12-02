@@ -105,7 +105,7 @@ from storage import (
 )
 
 
-PROCESSOR_VERSION = "april_exkrutor_single_route_v16_shared_cvideo_scene_wallet"
+PROCESSOR_VERSION = "april_executor_single_route_v17_free_web_link_routing"
 CANONICAL_ROUTE = "/api/v1/chat"
 
 
@@ -135,14 +135,19 @@ def _text(value: Any) -> str:
 
 _EXTERNAL_LOOKUP_ACTION = re.compile(
     r"(?:найд\w*|поищ\w*|посмотр\w*|проверь\w*|провер\w*|узнай\w*|открой\w*|"
-    r"дай\s+(?:мне\s+)?ссылк\w*|пришли\s+ссылк\w*|найти\s+ссылк\w*|"
-    r"search|look\s+up|check\s+(?:the\s+)?site|open\s+(?:the\s+)?site)",
+    r"дай\s+(?:мне\s+)?(?:(?:хоть|люб(?:ую|ые)|несколько|пару|какие[- ]?нибудь|нужн\w*)\s+)?ссылк\w*|"
+    r"пришли\s+(?:(?:хоть|люб(?:ую|ые)|несколько|пару|какие[- ]?нибудь)\s+)?ссылк\w*|"
+    r"скинь\s+(?:(?:хоть|люб(?:ую|ые)|несколько|пару|какие[- ]?нибудь)\s+)?ссылк\w*|"
+    r"отправь\s+(?:(?:хоть|люб(?:ую|ые)|несколько|пару|какие[- ]?нибудь)\s+)?ссылк\w*|"
+    r"найти\s+ссылк\w*|search|look\s+up|check\s+(?:the\s+)?site|open\s+(?:the\s+)?site)",
     re.IGNORECASE,
 )
 _EXTERNAL_LOOKUP_TARGET = re.compile(
     r"(?:интернет\w*|в\s+сет\w*|сайт\w*|веб[- ]?сайт\w*|домен\w*|официальн\w*|источник\w*|"
     r"ссылк\w*|страниц\w*|онлайн|web|website|domain|source|\bdtek\b|дтек|дтэк|детэк|детек|"
-    r"укренерг\w*|обленерг\w*|apple|google|telegram|monobank|privatbank)",
+    r"укренерг\w*|обленерг\w*|apple|google|telegram|monobank|privatbank|"
+    r"проблем\w*|симптом\w*|неисправн\w*|поломк\w*|ремонт\w*|коробк\w*|мкпп|кпп|"
+    r"двигател\w*|сцеплен\w*|радиатор\w*|шестерн\w*)",
     re.IGNORECASE,
 )
 _GENERIC_TOPIC_RESEARCH = re.compile(
@@ -172,6 +177,16 @@ def _looks_like_external_web_lookup(value: Any) -> bool:
         return True
     if _EXTERNAL_LOOKUP_ACTION.search(text) and _EXTERNAL_LOOKUP_TARGET.search(text):
         return True
+    # A direct request for links may include a softener such as "дай хоть ссылки"
+    # and a problem/topic rather than the word "internet". Treat that as public
+    # research, otherwise Free answers with a generic sentence and no link card.
+    explicit_problem_links = bool(re.search(
+        r"(?:ссылк\w*|линк\w*|\burl\b).{0,55}(?:проблем\w*|симптом\w*|неисправн\w*|поломк\w*|ремонт\w*|коробк\w*|мкпп|кпп)|"
+        r"(?:проблем\w*|симптом\w*|неисправн\w*|поломк\w*|ремонт\w*|коробк\w*|мкпп|кпп).{0,55}(?:ссылк\w*|линк\w*|\burl\b)",
+        text, re.I | re.S,
+    ))
+    if explicit_problem_links:
+        return True
     # A natural request like "найди что-нибудь про автомобиль" is a research
     # request even without the literal word "интернет". Keep private-history and
     # attachment searches on their own routes.
@@ -181,7 +196,9 @@ def _looks_like_external_web_lookup(value: Any) -> bool:
 def _is_generic_link_followup(value: Any) -> bool:
     text = _text(value).lower().replace("ё", "е")
     return bool(re.fullmatch(
-        r"\s*(?:а\s+)?(?:дай|пришли|скинь|покажи|найди|где)\s+(?:мне\s+)?(?:эту\s+)?ссылк\w*\s*[.!?…]*\s*",
+        r"\s*(?:а\s+)?(?:дай|пришли|скинь|покажи|найди|где)\s+(?:мне\s+)?"
+        r"(?:(?:хоть|любую|любые|несколько|пару|какие[- ]?нибудь|эту)\s+)?"
+        r"ссылк\w*\s*[.!?…]*\s*",
         text, re.IGNORECASE,
     ))
 
@@ -3475,10 +3492,13 @@ async def execute(
     # A short follow-up such as "дай ссылку" inherits the selected source request,
     # then re-searches the web instead of reusing an unverified URL from an answer.
     external_web_search_query = ""
-    if _looks_like_external_web_lookup(current_text):
+    # Resolve a short link-only follow-up against the selected prior USER search
+    # before the general lookup detector sees the word "ссылка" and treats it as
+    # a brand-new literal query.
+    if _is_generic_link_followup(current_text):
+        external_web_search_query = _selected_external_web_query(dialogue_context) or current_text[:700]
+    elif _looks_like_external_web_lookup(current_text):
         external_web_search_query = current_text[:700]
-    elif _is_generic_link_followup(current_text):
-        external_web_search_query = _selected_external_web_query(dialogue_context)
     external_web_search = bool(external_web_search_query)
     if external_web_search:
         _apr_timing_log(
