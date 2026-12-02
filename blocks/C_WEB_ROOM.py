@@ -15,8 +15,9 @@ from urllib.parse import urlsplit
 from blocks.C_ARTIFACT_CONTRACT import create_artifact
 
 
-WEB_ROOM_VERSION = "2.0"
+WEB_ROOM_VERSION = "2.1"
 WEB_SEARCH_INCLUDE = ["web_search_call.action.sources"]
+WEB_SEARCH_IMAGE_INCLUDE = ["web_search_call.results"]
 
 
 def _value(obj: Any, key: str, default: Any = None) -> Any:
@@ -124,6 +125,73 @@ def extract_web_search_sources(response_or_payload: Any) -> tuple[list[dict[str,
     return normalize_sources(collected), performed
 
 
+def normalize_image_results(items: Any, limit: int = 8) -> list[dict[str, str]]:
+    """Keep only exact public image/source URLs returned by OpenAI web search."""
+    if not isinstance(items, (list, tuple)):
+        return []
+    normalized: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for item in items:
+        image_url = _text(_value(item, "image_url") or _value(item, "url") or _value(item, "image"))
+        source_url = _text(_value(item, "source_website_url") or _value(item, "source_url") or _value(item, "page_url"))
+        thumbnail_url = _text(_value(item, "thumbnail_url"))
+        if not is_valid_source_url(image_url) or not is_valid_source_url(source_url):
+            continue
+        identity = image_url.casefold()
+        if identity in seen:
+            continue
+        seen.add(identity)
+        caption = _text(_value(item, "caption") or _value(item, "title") or _value(item, "description"))[:300]
+        entry = {
+            "image_url": image_url,
+            "src": image_url,
+            "url": image_url,
+            "source_website_url": source_url,
+            "source_url": source_url,
+            "caption": caption,
+            "alt": caption or "Web image result",
+        }
+        if is_valid_source_url(thumbnail_url):
+            entry["thumbnail_url"] = thumbnail_url
+        normalized.append(entry)
+        if len(normalized) >= max(1, min(20, int(limit or 8))):
+            break
+    return normalized
+
+
+def extract_web_search_image_results(response_or_payload: Any, limit: int = 8) -> tuple[list[dict[str, str]], bool]:
+    """Extract structured image_result objects from Responses web_search_call.results."""
+    payload = response_or_payload
+    if not isinstance(payload, dict):
+        raw_payload = getattr(response_or_payload, "_payload", None)
+        if isinstance(raw_payload, dict):
+            payload = raw_payload
+        else:
+            model_dump = getattr(response_or_payload, "model_dump", None)
+            if callable(model_dump):
+                try:
+                    dumped = model_dump()
+                except Exception:
+                    dumped = None
+                payload = dumped if isinstance(dumped, dict) else {"output": _value(response_or_payload, "output", [])}
+            else:
+                payload = {"output": _value(response_or_payload, "output", [])}
+    output = payload.get("output") if isinstance(payload.get("output"), list) else []
+    collected: list[Any] = []
+    performed = False
+    for output_item in output:
+        if _text(_value(output_item, "type")) != "web_search_call":
+            continue
+        performed = True
+        results = _value(output_item, "results", [])
+        if isinstance(results, list):
+            collected.extend(
+                item for item in results
+                if _text(_value(item, "type")) == "image_result"
+            )
+    return normalize_image_results(collected, limit=limit), performed
+
+
 class WebRoom:
     name = "web"
     room_type = "service"
@@ -168,15 +236,21 @@ class WebRoom:
         if not isinstance(contract, dict) or not contract.get("required") or not _text(contract.get("query")):
             return {}
         size = search_context_size if search_context_size in {"low", "medium", "high"} else "medium"
-        return {
-            "tools": [{
-                "type": "web_search",
-                "external_web_access": True,
-                "search_context_size": size,
-            }],
-            "tool_choice": "required",
-            "include": list(WEB_SEARCH_INCLUDE),
+        include_images = bool(contract.get("include_images"))
+        tool: dict[str, Any] = {
+            "type": "web_search",
+            "external_web_access": True,
+            "search_context_size": size,
         }
+        include = list(WEB_SEARCH_INCLUDE)
+        if include_images:
+            # The Responses API returns image_result entries separately from the
+            # assistant message. Keep the image search opt-in so ordinary lookups
+            # and Free calls retain their existing text-only cost/behavior.
+            tool["search_content_types"] = ["text", "image"]
+            tool["image_settings"] = {"max_results": 6, "caption": True}
+            include.extend(WEB_SEARCH_IMAGE_INCLUDE)
+        return {"tools": [tool], "tool_choice": "required", "include": list(dict.fromkeys(include))}
 
     async def handle(self, user_id, text, context, run):
         """Prepare the canonical OpenAI web-search handoff; never fake a search result."""
@@ -227,3 +301,8 @@ def openai_web_search_options(contract: dict[str, Any], search_context_size: str
 
 def collect_web_search_sources(response_or_payload: Any) -> tuple[list[dict[str, str]], bool]:
     return extract_web_search_sources(response_or_payload)
+
+
+
+def collect_web_search_image_results(response_or_payload: Any, limit: int = 8) -> tuple[list[dict[str, str]], bool]:
+    return extract_web_search_image_results(response_or_payload, limit=limit)
