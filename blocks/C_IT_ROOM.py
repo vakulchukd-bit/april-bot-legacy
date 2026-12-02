@@ -10024,9 +10024,16 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
             return False
         cleaned_blocks = []
         allowed_outputs = set(_requested_outputs_from_machine_request(machine_request)) | {"text"}
+        # This exception is set only by the IT Room after it selects a checked-in,
+        # sanitized reference capture for the current navigation task. It never
+        # authorizes provider-generated or arbitrary user-facing images.
+        allow_reference_gallery = any(
+            layer.get("stored_reference_gallery_allowed") is True
+            for layer in _site_request_intent_layers(machine_request)
+        )
         # Visual terms cited as examples ("a picture, graph or code") are not
-        # generation requests. The Interpretation plan is the sole authority for
-        # every specialized renderer, including diagrams created by this room.
+        # generation requests. Interpretation remains the authority; the one
+        # vetted screenshot-gallery exception is validated below by provenance.
         output_aliases = {
             "image": "image", "gallery": "image", "generated_image": "image",
             "graph": "graph", "chart": "graph", "plot": "graph",
@@ -10043,11 +10050,29 @@ def ensure_site_navigation_response(decoded: Dict[str, Any], machine_request: An
             if not isinstance(block, dict):
                 continue
             block_kind = _text(block.get("type") or block.get("artifact_type") or block.get("renderer")).lower().replace("-", "_")
+            renderer = _text(block.get("renderer") or block.get("viewer")).lower()
             canonical_kind = output_aliases.get(block_kind, block_kind)
-            if canonical_kind in specialized_outputs and canonical_kind not in allowed_outputs:
+            reference_payload = block.get("payload") if isinstance(block.get("payload"), dict) else {}
+            reference_images = reference_payload.get("images") if isinstance(reference_payload.get("images"), list) else []
+            is_verified_reference_gallery = bool(
+                allow_reference_gallery
+                and canonical_kind == "image"
+                and renderer.replace(" ", "") == "galleryblock"
+                and block.get("source_room") == "C_IT_ROOM"
+                and reference_payload.get("kind") == "april_ui_reference_gallery"
+                and reference_payload.get("source_kind") == "sanitized_april_ui_reference"
+                and bool(reference_images)
+                and all(
+                    isinstance(image, dict)
+                    and image.get("source_kind") == "sanitized_april_ui_reference"
+                    and _text(image.get("src") or image.get("url")).startswith("data:image/png;base64,")
+                    for image in reference_images
+                )
+            )
+            if canonical_kind in specialized_outputs and canonical_kind not in allowed_outputs and not is_verified_reference_gallery:
                 continue
-            # Image authorization is already enforced by allowed_outputs. The IT
-            # room must not suppress a separately requested image deliverable.
+            # Explicitly requested images and the provenance-checked IT reference
+            # gallery survive. Every other unrequested image remains suppressed.
             cleaned_blocks.append(block)
         blocks = cleaned_blocks
     diagram_explanation = (
