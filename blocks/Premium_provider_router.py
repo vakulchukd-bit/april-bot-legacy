@@ -62,7 +62,7 @@ def _scaled_prompt_tokens(base_tokens: int) -> int:
     return max(1, int(round(int(base_tokens) * PREMIUM_PROMPT_SCALE)))
 
 TRANSLATION_ROUTE_VERSION = "botru_embedded_language_negotiation_v3_english_working_bridge"
-PROVIDER_ROUTER_VERSION = "premium_provider_router_v17_verified_web_search_links"
+PROVIDER_ROUTER_VERSION = "premium_provider_router_v18_web_room_responses_tool_compat"
 
 # Shared rules are appended to all three prompt sizes so quality does not disappear
 # when the structured input has to fall back to compact/minimal mode.
@@ -552,10 +552,14 @@ MAX_PROVIDER_TEXT_FILE_CHARS = 48000
 class _ResponseResult:
     def __init__(self, payload: dict[str, Any]):
         self._payload = payload
+        self.output = payload.get("output") if isinstance(payload.get("output"), list) else []
         self.output_text = self._extract_output_text(payload)
         self.refusal_text = _extract_provider_refusal(payload)
         self.usage = _Usage(payload.get("usage") or {})
         self.status = _text(payload.get("status")).lower()
+        self.web_search_sources, self.web_search_performed = (
+            __import__("blocks.C_WEB_ROOM", fromlist=["collect_web_search_sources"]).collect_web_search_sources(payload)
+        )
         incomplete = payload.get("incomplete_details")
         self.incomplete_reason = (
             _text(incomplete.get("reason"))
@@ -603,15 +607,26 @@ class _ResponsesCompat:
         model: str,
         input: Any,
         max_output_tokens: int | None = None,
+        tools: list[dict[str, Any]] | None = None,
+        tool_choice: str | dict[str, Any] | None = None,
+        include: list[str] | None = None,
     ) -> _ResponseResult:
         output_cap = PREMIUM_OUTPUT_TOKEN_LIMIT if max_output_tokens is None else max(256, min(PREMIUM_OUTPUT_TOKEN_LIMIT, int(max_output_tokens)))
         payload = {
             "model": model,
             "input": input,
             "max_output_tokens": output_cap,
-            # JSON mode is required by the canonical SceneContract normalizer.
-            "text": {"format": {"type": "json_object"}},
         }
+        # Responses hosted Web Search and JSON mode cannot be combined. For
+        # tool-enabled turns, request JSON in the prompt and validate it locally.
+        if not tools:
+            payload["text"] = {"format": {"type": "json_object"}}
+        if tools:
+            payload["tools"] = tools
+        if tool_choice:
+            payload["tool_choice"] = tool_choice
+        if include:
+            payload["include"] = include
         return _ResponseResult(
             self._client._post_json("/v1/responses", payload)
         )
@@ -5261,6 +5276,14 @@ def _build_input(req: MachineRequest, diagnostics_out: dict[str, Any] | None = N
         # this manifest avoids copying thousands of file characters into JSON.
         "ATTACHED_TEXT_FILES": text_file_manifest,
         "C_ARTIFACT_RENDER_PLAN": _safe_prompt_manifest(render_plan, limit=len(render_plan)),
+        "EXTERNAL_WEB_SEARCH": ({
+            "required": True,
+            "room": "C_WEB_ROOM",
+            "provider": "OpenAI Responses API web_search",
+            "query": _clip(routing.get("web_search_query") or current, 700),
+            "context": _clip(routing.get("web_search_context"), 900),
+            "source_policy": "Use only exact public URLs returned by web_search_call sources or URL citation annotations; do not invent or repair links.",
+        } if routing.get("web_search_required") else {}),
         "SELECTED_ROOMS": routing.get("selected_rooms") or [],
         # Present only when Interpretation selected April site-navigation help.
         "ROOM_KNOWLEDGE_CONTEXT": routing.get("room_knowledge_context") or {},
@@ -6560,6 +6583,93 @@ def _request_needs_web_search(request: Any) -> bool:
     return bool(has_url or explicit_lookup or short_link_followup)
 
 
+def _activate_web_room_request(request: Any) -> dict[str, Any]:
+    """Attach the canonical C_WEB_ROOM contract and request a visible link renderer."""
+    from blocks.C_WEB_ROOM import ROOM, prepare_search_contract
+
+    query = _provider_current_request(request)
+    # A bare "дай ссылку" is a continuation of the selected web topic, not a
+    # request to search those words literally. Recover the original USER wording.
+    if re.fullmatch(
+        r"[\s.!?]*(?:а\s+)?(?:дай|пришли|скинь|отправь|покажи|найди|давай)\s+(?:мне\s+)?(?:эту\s+)?(?:ссылк\w*|url|линк)\s*[.!?…]*",
+        query, re.I,
+    ):
+        memory = getattr(request, "memory", {})
+        memory = memory if isinstance(memory, dict) else {}
+        candidates: list[str] = []
+        for group_name in ("selected_pairs", "recent_exchange_window"):
+            group = memory.get(group_name) if isinstance(memory.get(group_name), list) else []
+            for pair in reversed(group):
+                if not isinstance(pair, dict):
+                    continue
+                for field in ("source_user_text", "user_request", "user_text", "user"):
+                    candidate = _text(pair.get(field))
+                    if candidate and candidate.lower() != query.lower():
+                        candidates.append(candidate)
+        anchor = memory.get("anchor") if isinstance(memory.get("anchor"), dict) else {}
+        for field in ("user", "source_user_text", "user_request"):
+            candidate = _text(anchor.get(field))
+            if candidate and candidate.lower() != query.lower():
+                candidates.append(candidate)
+        for candidate in candidates:
+            if re.search(r"(?:в\s+интернет\w*|на\s+(?:официальн\w*\s+)?сайт\w*|web\s+search|https?://|www\.)", candidate, re.I):
+                query = candidate[:700]
+                break
+    routing = getattr(request, "routing", None)
+    if not isinstance(routing, dict):
+        routing = {}
+        try:
+            request.routing = routing
+        except Exception:
+            pass
+    context = _text(routing.get("web_search_context")) or (
+        "Search the complete current public-web request. Use multiple reliable sources where useful; "
+        "cite factual claims and return only URLs actually supplied by OpenAI web search."
+    )
+    display_language = _text(
+        (getattr(request, "constraints", {}) or {}).get("display_language")
+        if isinstance(getattr(request, "constraints", {}), dict) else ""
+    )
+    contract = prepare_search_contract(query, context=context, display_language=display_language)
+    routing.update({
+        "web_search_required": True,
+        "web_search_query": contract.get("query") or query[:700],
+        "web_search_context": contract.get("context") or context[:900],
+        "web_search_contract": contract,
+        "web_search_room": "C_WEB_ROOM",
+    })
+    selected_rooms = routing.get("selected_rooms") if isinstance(routing.get("selected_rooms"), list) else []
+    if not any(
+        isinstance(item, dict) and str(item.get("registry_key") or item.get("room_id") or item.get("room") or "").upper()
+        in {"C_WEB_ROOM", "WEB_ROOM"}
+        for item in selected_rooms
+    ):
+        selected_rooms = list(selected_rooms) + [ROOM.selection_record()]
+    routing["selected_rooms"] = selected_rooms
+
+    # The provider normalizer enforces requested outputs. Add a link renderer for
+    # every real public-web lookup so verified citations are not filtered as unasked.
+    intent_root = getattr(request, "intent", None)
+    if isinstance(intent_root, dict):
+        interpretation = intent_root.get("interpretation") if isinstance(intent_root.get("interpretation"), dict) else intent_root
+        structured_intent = interpretation.get("intent") if isinstance(interpretation.get("intent"), dict) else interpretation
+        for target in (structured_intent, interpretation):
+            outputs = target.get("requested_outputs") if isinstance(target.get("requested_outputs"), list) else []
+            outputs = list(outputs)
+            for output in ("text", "link"):
+                if output not in outputs:
+                    outputs.append(output)
+            target["requested_outputs"] = outputs
+            target["wants_links"] = True
+            target["external_web_search_required"] = True
+    request_outputs = getattr(request, "requested_outputs", None)
+    if isinstance(request_outputs, list):
+        for output in ("text", "link"):
+            if output not in request_outputs:
+                request_outputs.append(output)
+    return contract
+
+
 def _response_value(value: Any, key: str, default: Any = None) -> Any:
     if isinstance(value, dict):
         return value.get(key, default)
@@ -6567,42 +6677,10 @@ def _response_value(value: Any, key: str, default: Any = None) -> Any:
 
 
 def _collect_web_search_sources(response: Any) -> list[dict[str, str]]:
-    """Collect URLs actually returned by Responses web_search and URL citations."""
-    output = _response_value(response, "output", [])
-    if not isinstance(output, (list, tuple)):
-        return []
-    collected: list[dict[str, str]] = []
-    seen: set[str] = set()
-
-    def add(item: Any) -> None:
-        raw_url = _response_value(item, "url") or _response_value(item, "uri") or _response_value(item, "href")
-        url = str(raw_url or "").strip().rstrip(".,;:!?)]}")
-        identity = _link_url_identity(url)
-        if not identity or identity in seen:
-            return
-        title = str(_response_value(item, "title") or _response_value(item, "name") or "").strip()
-        collected.append({"url": url, "title": title[:240]})
-        seen.add(identity)
-
-    for output_item in output:
-        item_type = str(_response_value(output_item, "type", "") or "").lower()
-        if item_type == "web_search_call":
-            action = _response_value(output_item, "action", {})
-            sources = _response_value(action, "sources", [])
-            if isinstance(sources, (list, tuple)):
-                for source_item in sources:
-                    add(source_item)
-        content = _response_value(output_item, "content", [])
-        if isinstance(content, (list, tuple)):
-            for content_item in content:
-                annotations = _response_value(content_item, "annotations", [])
-                if not isinstance(annotations, (list, tuple)):
-                    continue
-                for annotation in annotations:
-                    annotation_type = str(_response_value(annotation, "type", "") or "").lower()
-                    if annotation_type in {"url_citation", "web_search_result"} or _response_value(annotation, "url"):
-                        add(annotation)
-    return collected[:12]
+    """Collect only public URLs returned by the canonical C_WEB_ROOM parser."""
+    from blocks.C_WEB_ROOM import collect_web_search_sources
+    sources, _performed = collect_web_search_sources(response)
+    return sources
 
 
 def _merge_web_search_sources(*groups: Any) -> list[dict[str, str]]:
@@ -8029,6 +8107,14 @@ async def generate_text(
 
     key = _request_key(request)
     web_search_required = _request_needs_web_search(request)
+    web_search_contract: dict[str, Any] = {}
+    if web_search_required:
+        web_search_contract = _activate_web_room_request(request)
+        _log_json("WEB_ROOM_ROUTE", {
+            "status": "activated", "room": "C_WEB_ROOM",
+            "query_chars": len(_text(web_search_contract.get("query"))),
+            "tool": "web_search", "tool_choice": "required",
+        })
     cached = _cache.get(key)
     if cached and time.time() - cached[0] < 90 and not web_search_required:
         _log_json("CACHE_HIT", {"model": MODEL, "request_fingerprint": key[:16], "provider_calls": 0, "cached_age_ms": round((time.time() - cached[0]) * 1000, 1)})
@@ -8102,14 +8188,11 @@ async def generate_text(
             duplicate_field_groups=input_diagnostics.get("duplicate_field_groups_count", 0),
             exact_duplicate_chars_estimate=input_diagnostics.get("exact_duplicate_chars_estimate", 0),
             selected_context_pairs=len((request.memory or {}).get("selected_pairs") or []) if isinstance(request.memory, dict) else 0)
-        web_search_kwargs = (
-            {
-                "tools": [{"type": "web_search", "external_web_access": True, "search_context_size": "medium"}],
-                "tool_choice": "required",
-                "include": ["web_search_call.action.sources"],
-            }
-            if web_search_required else {}
-        )
+        if web_search_required:
+            from blocks.C_WEB_ROOM import openai_web_search_options
+            web_search_kwargs = openai_web_search_options(web_search_contract, search_context_size="medium")
+        else:
+            web_search_kwargs = {}
         if web_search_required:
             _log_json("WEB_SEARCH", {
                 "status": "required", "request_fingerprint": key[:16],
@@ -8290,6 +8373,8 @@ async def generate_text(
                 "refusal_adapter": refusal_adapter_status,
                 "output_limit_mode": "premium_explicit_12000_token_cap",
                 "incomplete_reason": _text(getattr(response, "incomplete_reason", "")) or None,
+                "web_search_performed": bool(getattr(response, "web_search_performed", bool(web_search_sources))),
+                "web_search_source_count": len(web_search_sources),
                 "usage": usage_data or None,
                 "cost": _calculate_cost(usage_data) if usage_data else {"estimated_cost_usd": None, "pricing_configured": False},
             }
