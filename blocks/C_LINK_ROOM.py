@@ -3,6 +3,8 @@
 # =====================================================
 
 from typing import Dict, Any
+from urllib.parse import urlsplit
+import re
 
 from blocks.C_ARTIFACT_CONTRACT import create_artifact
 
@@ -67,7 +69,11 @@ class LinkRoom:
     ) -> Dict[str, Any]:
 
         links = task.get("links") if isinstance(task.get("links"), list) else []
-        if not links and task.get("url"):
+        links = [
+            dict(item) for item in links
+            if isinstance(item, dict) and self.validate_url(item.get("url") or item.get("href"))
+        ]
+        if not links and self.validate_url(task.get("url")):
             links = [{"url": task.get("url"), "title": task.get("title", ""), "description": task.get("description", "")}]
 
         return {
@@ -100,15 +106,38 @@ class LinkRoom:
         url: str
     ) -> bool:
 
-        if not url:
-
+        candidate = str(url or "").strip().rstrip(".,;:!?)]")
+        if not candidate or any(ch.isspace() for ch in candidate):
             return False
-
-        return (
-            url.startswith("http://")
-            or
-            url.startswith("https://")
-        )
+        try:
+            parsed = urlsplit(candidate)
+            if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+                return False
+            if parsed.username is not None or parsed.password is not None:
+                return False
+            host = (parsed.hostname or "").strip().lower()
+            if not host or host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
+                return False
+            _ = parsed.port
+            try:
+                import ipaddress
+                address = ipaddress.ip_address(host)
+                return bool(address.is_global)
+            except ValueError:
+                try:
+                    ascii_host = host.encode("idna").decode("ascii")
+                except UnicodeError:
+                    return False
+                labels = ascii_host.split(".")
+                if len(labels) < 2 or any(
+                    not label or len(label) > 63
+                    or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+                    for label in labels
+                ):
+                    return False
+                return len(labels[-1]) >= 2
+        except (TypeError, ValueError):
+            return False
 
     # =================================================
     # PREVIEW ENGINE
@@ -120,10 +149,8 @@ class LinkRoom:
     ) -> Dict:
 
         return {
-
             "url": url,
-
-            "preview_ready": True
+            "preview_ready": self.validate_url(url),
         }
 
     # =================================================
@@ -135,11 +162,7 @@ class LinkRoom:
         url: str
     ) -> float:
 
-        if not url:
-
-            return 0.0
-
-        return 1.0
+        return 1.0 if self.validate_url(url) else 0.0
 
     # =================================================
     # ARTIFACT BUILDER
@@ -176,7 +199,7 @@ class LinkRoom:
                 "markdown": "\n".join(
                     f"- [{item.get('title') or item.get('url')}]({item.get('url')})"
                     for item in (links or [{"url": url, "title": title, "description": description}])
-                    if isinstance(item, dict) and str(item.get("url") or "").startswith(("http://", "https://"))
+                    if isinstance(item, dict) and self.validate_url(item.get("url") or item.get("href"))
                 ),
 
                 "preview":
@@ -186,10 +209,11 @@ class LinkRoom:
             }
         )
 
-        artifact.quality.validation_passed = True
-        artifact.quality.quality_score = 1.0
-        artifact.quality.confidence_score = 1.0
-        artifact.quality.completeness_score = 1.0
+        valid = self.validate_url(url)
+        artifact.quality.validation_passed = valid
+        artifact.quality.quality_score = 1.0 if valid else 0.0
+        artifact.quality.confidence_score = 1.0 if valid else 0.0
+        artifact.quality.completeness_score = 1.0 if valid else 0.0
 
         return artifact
 
