@@ -2243,6 +2243,32 @@ def _stable_scene_id(identity: dict[str, str]) -> str:
 
 
 
+def _is_verified_web_image_gallery_block(block: Any) -> bool:
+    """Allow only the server-created C_WEB_ROOM gallery made from verified image_result URLs."""
+    if not isinstance(block, dict):
+        return False
+    if str(block.get("type") or block.get("artifact_type") or "").strip().lower() not in {"gallery", "image_gallery"}:
+        return False
+    if block.get("verified_web_search_gallery") is not True:
+        return False
+    if str(block.get("source_room") or "").strip().upper() != "C_WEB_ROOM":
+        return False
+    payload = block.get("payload") if isinstance(block.get("payload"), dict) else {}
+    if payload.get("kind") != "web_image_search_results" or payload.get("source_kind") != "openai_web_search":
+        return False
+    images = payload.get("images")
+    if not isinstance(images, list) or not images or len(images) > 8:
+        return False
+    try:
+        from blocks.C_WEB_ROOM import normalize_image_results
+        normalized = normalize_image_results(images, limit=8)
+    except Exception:
+        return False
+    # Every displayed image must have a validated public image URL and its
+    # originating source page. Do not silently keep a partially invalid gallery.
+    return len(normalized) == len(images)
+
+
 def _has_concrete_image_source(block: Any) -> bool:
     """Accept actual image/cache/vector sources; reject prompt-only image placeholders."""
     if not isinstance(block, dict):
@@ -8976,7 +9002,10 @@ async def execute(
         }
         raw_blocks = [
             block for block in raw_blocks
-            if str(block.get("type") or block.get("artifact_type") or "").lower() not in _unrequested_image_types
+            if (
+                str(block.get("type") or block.get("artifact_type") or "").lower() not in _unrequested_image_types
+                or _is_verified_web_image_gallery_block(block)
+            )
         ]
         raw_artifacts = [
             artifact for artifact in raw_artifacts
@@ -9634,9 +9663,11 @@ async def execute(
             render_block_count=len(packaged.get("render_blocks") or []),
         )
 
-    elif image_intent.get("image_status_request"):
-        # This request asks about a prior render, not for a new one. When no output
-        # was saved, say so plainly; never make an unrelated image to fill the gap.
+    elif image_intent.get("image_status_request") and not image_intent.get("web_image_research_request"):
+        # This request asks about a prior render, not for a new one. The status
+        # fallback is allowed only when OpenAI did not already return a useful
+        # answer. Previously this branch overwrote a 5k+ character research
+        # answer and every renderer with a 185-character photo-status message.
         saved_output_available = bool(image_intent.get("has_saved_output_image"))
         if not saved_output_available:
             input_data = interpretation.get("input") if isinstance(interpretation.get("input"), dict) else {}
@@ -9647,17 +9678,17 @@ async def execute(
                 answer = "The source photo remains in the conversation history, but the previous edit did not finish, so there is no completed edited image yet. I will not substitute an unrelated picture."
             else:
                 answer = "Исходное фото осталось в истории диалога, но предыдущая попытка редактирования не завершилась, поэтому готового изменённого изображения нет. Я не буду подменять его случайной картинкой."
-        packaged["answer"] = answer
-        packaged["content"] = answer
-        packaged["summary"] = answer[:180]
-        packaged["artifacts"] = [item for item in (packaged.get("artifacts") or []) if _text(item.get("type") or item.get("artifact_type")).lower() not in {"image", "generated_image"}]
-        packaged["render_blocks"] = [{
-            "type": "text",
-            "renderer": get_web_renderer_registration("text").get("renderer", "MessageTextBlock"),
-            "viewer": get_web_renderer_registration("text").get("viewer", "MessageTextBlock"),
-            "content": answer,
-            "text": answer,
-        }]
+            packaged["answer"] = answer
+            packaged["content"] = answer
+            packaged["summary"] = answer[:180]
+            packaged["artifacts"] = [item for item in (packaged.get("artifacts") or []) if _text(item.get("type") or item.get("artifact_type")).lower() not in {"image", "generated_image"}]
+            packaged["render_blocks"] = [{
+                "type": "text",
+                "renderer": get_web_renderer_registration("text").get("renderer", "MessageTextBlock"),
+                "viewer": get_web_renderer_registration("text").get("viewer", "MessageTextBlock"),
+                "content": answer,
+                "text": answer,
+            }]
 
     elif image_intent.get("reuse_saved_image") and not image_result:
         input_data = interpretation.get("input") if isinstance(interpretation.get("input"), dict) else {}
@@ -9966,7 +9997,7 @@ async def execute(
         (interpretation.get("intent") or {}).get("requested_outputs") or []
     )
     if web_delivery.get("required"):
-        for _web_output in ("text", "link", *[v for v in (web_delivery.get("renderer_outputs") or []) if v in {"diagram", "table", "graph"}]):
+        for _web_output in ("text", "link", *[v for v in (web_delivery.get("renderer_outputs") or []) if v in {"diagram", "table", "graph", "gallery"}]):
             if _web_output not in _scene_requested_outputs:
                 _scene_requested_outputs.append(_web_output)
     normalized_blocks = prepare_render_blocks_for_room_dispatch(
