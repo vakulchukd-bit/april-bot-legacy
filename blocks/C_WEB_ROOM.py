@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from blocks.C_ARTIFACT_CONTRACT import create_artifact
 
 
-WEB_ROOM_VERSION = "2.1"
+WEB_ROOM_VERSION = "2.2"
 WEB_SEARCH_INCLUDE = ["web_search_call.action.sources"]
 WEB_SEARCH_IMAGE_INCLUDE = ["web_search_call.results"]
 
@@ -215,7 +215,7 @@ class WebRoom:
             "is_engine": False,
         }
 
-    def prepare_search(self, query: Any, context: Any = "", display_language: Any = "") -> dict[str, Any]:
+    def prepare_search(self, query: Any, context: Any = "", display_language: Any = "", include_images: bool = False) -> dict[str, Any]:
         clean_query = _text(query)[:700]
         if not clean_query:
             return {"required": False, "room": self.REGISTRY_KEY, "query": ""}
@@ -228,7 +228,8 @@ class WebRoom:
             "query": clean_query,
             "context": _text(context)[:900],
             "display_language": _text(display_language)[:24],
-            "include": list(WEB_SEARCH_INCLUDE),
+            "include_images": bool(include_images),
+            "include": list(WEB_SEARCH_INCLUDE) + (list(WEB_SEARCH_IMAGE_INCLUDE) if include_images else []),
             "source_policy": "Only expose exact public URLs returned by web_search_call sources or URL citation annotations.",
         }
 
@@ -291,8 +292,8 @@ class WebRoom:
 ROOM = WebRoom()
 
 
-def prepare_search_contract(query: Any, context: Any = "", display_language: Any = "") -> dict[str, Any]:
-    return ROOM.prepare_search(query, context, display_language)
+def prepare_search_contract(query: Any, context: Any = "", display_language: Any = "", include_images: bool = False) -> dict[str, Any]:
+    return ROOM.prepare_search(query, context, display_language, include_images=include_images)
 
 
 def openai_web_search_options(contract: dict[str, Any], search_context_size: str = "medium") -> dict[str, Any]:
