@@ -8245,13 +8245,38 @@ def build_interpretation(
 
     wants_image = "image" in requested_outputs
     image_noun_present = bool(re.search(
-        r"(?:фото\b|фотограф\w*|фотк\w*|снимк\w*|картинк\w*|изображени\w*|\bimage\b|\bphoto\b|\bpicture\b)",
+        r"(?:фото\b|фотограф\w*|фотк\w*|снимк\w*|картинк\w*|изображени\w*|\bimage\b|\bphoto\b|\bpicture\b|скриншот\w*)",
         normalized_visual_request,
     ))
+    # A request for topical reference images is a research/gallery request, not
+    # a status check for a previous user photo. This must win over the broad
+    # "где + картинка" status pattern below (e.g. "где картинки, объяснения и
+    # ссылки? Покажи всё об ИИ"). It asks C_WEB_ROOM for source-backed images;
+    # it does NOT authorize April's raster generator.
+    web_image_research_request = bool(
+        image_noun_present
+        and re.search(
+            r"(?:покаж\w*|найд\w*|поищ\w*|подбер\w*|привед\w*|добав\w*|допол\w*|включ\w*|"
+            r"show|find|search|look\s*up|include|add|illustrat\w*)",
+            normalized_visual_request, re.IGNORECASE,
+        )
+        and re.search(
+            r"(?:ссылк\w*|объяснен\w*|информац\w*|обзор\w*|полн\w*|всё|все\s+что|"
+            r"everything|full\s+(?:answer|explanation|overview)|sources?|links?)",
+            normalized_visual_request, re.IGNORECASE,
+        )
+        and not explicit_new_image
+        and not explicit_image_edit
+        and not bool(re.search(
+            r"(?:создай|сгенерируй|нарисуй|сделай\s+(?:мне\s+)?картинк|generate|create|draw|make)"
+            r".{0,45}(?:изображ|картин|фото|image|picture)",
+            normalized_visual_request, re.IGNORECASE,
+        ))
+    )
     # A status complaint asks what happened to an earlier image; it is not a
-    # request to create a substitute illustration. Keep it text-only so a failed
-    # edit can never turn "Так где фотка?" into an unrelated new image.
-    image_status_request = bool(re.search(
+    # request to create a substitute illustration. Never classify a mixed
+    # knowledge/research request as an old-photo status check.
+    image_status_request = (not web_image_research_request) and bool(re.search(
         r"(?:\b(?:так\s+)?где\b.{0,55}?(?:фото\b|фотограф\w*|фотк\w*|картинк\w*|изображени\w*|image|photo|picture)"
         r"|\bкуда\s+(?:дел\w*|пропал\w*|исчез\w*).{0,45}?(?:фото|картинк\w*|изображени\w*)"
         r"|\b(?:фото|фотк\w*|картинк\w*|изображени\w*).{0,35}?(?:пропал\w*|исчез\w*|не\s+(?:появил\w*|загрузил\w*|показал\w*|видно))"
@@ -8274,6 +8299,7 @@ def build_interpretation(
         and not explicit_image_edit
         and not image_discussion_only
         and not ui_instruction_request
+        and not web_image_research_request
     )
     if image_retrieval_requested:
         image_status_request = False
@@ -8612,6 +8638,7 @@ def build_interpretation(
             "pending_visual_edit_source_message_id": _text(pending_visual_edit.get("source_message_id")),
             "reuse_saved_image": bool(reuse_saved_image),
             "image_status_request": bool(image_status_request),
+            "web_image_research_request": bool(web_image_research_request),
             "has_saved_output_image": bool(has_saved_output_image),
             "active_branch_image_audit": dict(branch_image_audit),
             "explicit_generation_request": bool(
